@@ -1,0 +1,141 @@
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Graphics::Gdi::CreateBitmap;
+use windows::Win32::UI::Shell::{
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyMenu, GetCursorPos,
+    SetForegroundWindow, TrackPopupMenu, HICON, ICONINFO, MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, TPM_RETURNCMD,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayAction {
+    ShowPanel,
+    ThermalQuiet,
+    ThermalCool,
+    ThermalOptimized,
+    ThermalUltra,
+    Refresh60,
+    Refresh165,
+    Quit,
+}
+
+/// Generates a clean 16x16 blue rounded square tray icon in memory (zero external asset files)
+pub unsafe fn create_tray_icon() -> HICON {
+    let mut pixels = vec![0u32; 16 * 16];
+    for y in 0..16 {
+        for x in 0..16 {
+            let border = x == 0 || y == 0 || x == 15 || y == 15;
+            let letter_d = (x == 4 && (3..=12).contains(&y))
+                || ((y == 3 || y == 12) && (4..=9).contains(&x))
+                || ((x == 10 || x == 11) && (5..=10).contains(&y))
+                || (x == 9 && (y == 4 || y == 11));
+            pixels[y * 16 + x] = if letter_d {
+                0xFFFFFFFF
+            } else if border {
+                0xFF1D4ED8
+            } else {
+                0xFF2563EB
+            };
+        }
+    }
+    let mask_bits = [0u8; 32];
+    let hbm_color = CreateBitmap(16, 16, 1, 32, Some(pixels.as_ptr() as *const _));
+    let hbm_mask = CreateBitmap(16, 16, 1, 1, Some(mask_bits.as_ptr() as *const _));
+    let ii = ICONINFO {
+        fIcon: true.into(),
+        xHotspot: 0,
+        yHotspot: 0,
+        hbmMask: hbm_mask,
+        hbmColor: hbm_color,
+    };
+    CreateIconIndirect(&ii).unwrap_or_default()
+}
+
+pub unsafe fn add_tray_icon(hwnd: HWND, hicon: HICON, callback_msg: u32, tip: &str) {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+        uCallbackMessage: callback_msg,
+        hIcon: hicon,
+        ..Default::default()
+    };
+    for (dst, src) in nid.szTip.iter_mut().zip(tip.encode_utf16()) {
+        *dst = src;
+    }
+    let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+}
+
+pub unsafe fn update_tray_tooltip(hwnd: HWND, hicon: HICON, tip: &str) {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_ICON | NIF_TIP,
+        hIcon: hicon,
+        ..Default::default()
+    };
+    for (dst, src) in nid.szTip.iter_mut().zip(tip.encode_utf16()) {
+        *dst = src;
+    }
+    let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+pub unsafe fn remove_tray_icon(hwnd: HWND) {
+    let nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        ..Default::default()
+    };
+    let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+}
+
+pub unsafe fn show_tray_context_menu(hwnd: HWND) -> Option<TrayAction> {
+    let Ok(menu) = CreatePopupMenu() else {
+        return None;
+    };
+    let _ = AppendMenuW(menu, MF_STRING, 101, w!("打开控制面板 (Ctrl+Alt+G)"));
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(menu, MF_STRING, 201, w!("散热: 静音 (Quiet)"));
+    let _ = AppendMenuW(menu, MF_STRING, 202, w!("散热: 冷却 (Cool)"));
+    let _ = AppendMenuW(menu, MF_STRING, 203, w!("散热: 优化 (Optimized)"));
+    let _ = AppendMenuW(menu, MF_STRING, 204, w!("散热: 极速 (Ultra)"));
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(menu, MF_STRING, 301, w!("屏幕: 60 Hz"));
+    let _ = AppendMenuW(menu, MF_STRING, 302, w!("屏幕: 165 Hz"));
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(menu, MF_STRING, 999, w!("退出 D-Helper"));
+
+    let mut pt = POINT::default();
+    let _ = GetCursorPos(&mut pt);
+    let _ = SetForegroundWindow(hwnd);
+    let cmd = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_LEFTALIGN | TPM_BOTTOMALIGN,
+        pt.x,
+        pt.y,
+        0,
+        hwnd,
+        None,
+    )
+    .0;
+    let _ = DestroyMenu(menu);
+
+    match cmd {
+        101 => Some(TrayAction::ShowPanel),
+        201 => Some(TrayAction::ThermalQuiet),
+        202 => Some(TrayAction::ThermalCool),
+        203 => Some(TrayAction::ThermalOptimized),
+        204 => Some(TrayAction::ThermalUltra),
+        301 => Some(TrayAction::Refresh60),
+        302 => Some(TrayAction::Refresh165),
+        999 => Some(TrayAction::Quit),
+        _ => None,
+    }
+}

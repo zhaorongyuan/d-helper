@@ -1,0 +1,9 @@
+/target/
+*.exe
+*.pdb
+*.log
+*.png
+config.json
+baseline.json
+.DS_Store
+Thumbs.db
