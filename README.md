@@ -1,128 +1,209 @@
-# D-Helper (`v0.1.0`)
+<div align="center">
 
-> **Lightweight, zero-driver, native Rust hardware control center for Dell laptops**, inspired by [seerge/g-helper](https://github.com/seerge/g-helper).  
-> **Dell 全系轻量零驱动原生 Rust 控制中心**（灵感源自 [G-Helper](https://github.com/seerge/g-helper)），单文件绿色版约 **1 MB**，全面替代臃肿的官方 Dell Optimizer / MyDell。
+# D-Helper
 
----
+**Lightweight, zero-driver, native Rust hardware control center for Dell laptops**  
+*Inspired by [seerge/g-helper](https://github.com/seerge/g-helper) — a ~1 MB single-file replacement for bloated Dell Optimizer / MyDell*
 
-## ✨ Why D-Helper? / 为什么选择 D-Helper？
+[![Release](https://img.shields.io/github/v/release/zhaorongyuan/d-helper?style=flat-square&color=06B48A)](https://github.com/zhaorongyuan/d-helper/releases)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg?style=flat-square)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square)](#installation--quick-start)
+[![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-DEA584?style=flat-square)](#build-from-source)
 
-- **Universal Dell Core + Model Profiles / 通用核心 + 声明式机型扩展**：
-  - 核心硬件能力（散热档位、风扇转速、电池充电限制、屏幕刷新率、亮度、键盘背光、独显 Eco/Standard、BIOS 属性）全部通过 **Dell 标准 ACPI/WMI + Windows 原生接口**运行时自动探测；
-  - 无论是 **RTX 3050 / 3060 / 4060 / AMD RX 独显本**，还是 **纯核显（无独显）轻薄本**、**60Hz / 120Hz / 144Hz / 165Hz / 240Hz** 屏幕，界面均自动适配并动态隐藏不存在的硬件模块；
-  - 机型专属差异收敛在 [`models/*.json`](models/) 声明式配置文件中，社区贡献新机型 PR **只需新增 1 个 JSON 文件，无需改动任何 Rust 核心代码**（详见 [CONTRIBUTING.md](CONTRIBUTING.md)）。
-- **Zero Drivers & Zero dGPU Wake-Up / 零内核驱动 & 绝不唤醒独显**：
-  - 不安装任何第三方驱动、零反作弊冲突；
-  - 强制纯 CPU `Direct2D SOFTWARE` 渲染 + Win11 原生 DWM 圆角投影，面板常驻展开时独立显卡稳定保持 **`D3 (0W)` 休眠**。
-- **Silky Zero-Block Async UI / 零阻塞丝滑交互**：
-  - 三线程异步架构（持久化 WMI 长连接合并去重亮度线程 + 异步命令线程 + 可见性门控后台遥测线程），UI 主线程 **0 ms 硬件 I/O**，高刷屏拖动亮度与切页丝滑跟手。
-- **Dark / Light / System Theme & Bilingual UI / 深浅双色与中英双语**：
-  - 实时热切换 `跟随系统 / 深色 / 浅色` 主题与 `自动 / 简体中文 / English` 语言，支持单实例防多开唤起与 `Esc` 快捷关闭。
-- **Full Safety Net / 安全防误改双保险**：
-  - **恢复软件默认配置**：仅重置本软件 `config.json`，不动任何硬件设置；
-  - **一键还原初始状态（卸载前用）**：首次启动自动抓拍 `baseline.json`，卸载前一键还原散热、充电阈值、刷新率、亮度、独显、重力传感器、安全 BIOS 开关、拔电 CPU(P0) 并移除自启计划任务；
-  - **隐藏高危 BIOS 管理**：高危项（`RemoteWipeInternalDrives` / `SecureBoot` / `EmbSataRaid` / `Password*` 等）默认隐藏，进入需内嵌红框二次确认，命令行/API 写入强制校验 `--allow-danger`。
+**English** | **[简体中文](README_CN.md)**
+
+</div>
 
 ---
 
-## 💻 Supported Dell Models / 机型支持矩阵
+## 📸 Screenshots
 
-> 绝大多数现代 Dell 笔记本（Inspiron / XPS / Vostro / Latitude / Precision / G15 / G16）无需配置文件即可通过通用引擎直接运行；以下为已内置的机型配置文件：
-
-| Model / 机型 | Motherboard SKU | Profile File | Status | Notes |
-| --- | :---: | --- | :---: | --- |
-| **Inspiron 16 Plus 7620** (3060 / 3050 / iGPU) | `0B71` / `0B72` | `models/0B71_inspiron_16_plus_7620.json` | ✅ Verified | 全功能真机验证（含 NVRAM 只读参数、防晃动降频、P4 拔电甜点档） |
-| **XPS 15 9520** | `0B19` | `models/0B19_xps_15_9520.json` | 🧪 Community Template | 基于通用 Dell WMI + ADL-H 预设，欢迎实机 PR 标记 verified |
-| **Inspiron 16 Plus 7630** | `0C06` | `models/0C06_inspiron_16_plus_7630.json` | 🧪 Community Template | 基于通用 Dell WMI + RPL-H 预设 |
-| **Dell G15 5520** | `0B4F` | `models/0B4F_g15_5520.json` | 🧪 Community Template | 标准散热/电池/显示控制，预留 G-Mode 标识 |
-| **All Other Dell Laptops** | Any | `models/generic_dell.json` | ✅ Generic Fallback | 自动探测型号/独显/刷新率/散热掩码，安全跳过未知 NVRAM 偏移 |
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/main-light-en.png" alt="D-Helper Home Panel (Light / English)" width="360"/><br/>
+      <sub><b>Main Control Panel (Light · English)</b><br/>Thermal · dGPU Mode · Refresh Rate & Brightness · Charge Limit · Backlight & Anti-Lap Sensor</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/main-light-zh.png" alt="D-Helper Main Panel (Light / Chinese)" width="360"/><br/>
+      <sub><b>Dynamic Hardware Adaptation (Inspiron 16 Plus 7620)</b><br/>Real-time Model · Temps & Fans · RTX 3060 D3(0W) Sleep Verification</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/auto-dark-zh.png" alt="D-Helper Power Automation (Dark)" width="360"/><br/>
+      <sub><b>AC / DC Power Automation (Dark Mode)</b><br/>Per-item rules on Unplug (DC) & Plug-in (AC) with explicit "Keep Unchanged" & One-Click Dry Run</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/settings-dark-zh.png" alt="D-Helper Settings & BIOS Switches (Dark)" width="360"/><br/>
+      <sub><b>Settings, Privacy Switches & NVRAM Telemetry (Dark)</b><br/>Theme/Language · Smart Fn+T · Safe BIOS Toggles · Service Monitor · Hidden Expert BIOS</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2">
+      <img src="docs/screenshots/restore-modal-dark-zh.png" alt="One-Click Pre-Uninstall Baseline Restore" width="360"/><br/>
+      <sub><b>Pre-Uninstall Safety Net — One-Click Baseline Restore</b><br/>Snapshots your original hardware state on first launch and restores everything cleanly before uninstall</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
-## 🎯 Core Features / 核心功能一览
+## ✨ Why D-Helper?
 
-- **散热与性能（BIOS 原生档位）**：自动按主板掩码呈现 `静音 / 冷却 / 优化 / 极速`，每档独立自定义 Windows 电源滑块与 CPU 睿频 / 大小核调度 / EPP / 频限。
-- **Smart `Fn + T` 记忆回切**：按一次 `Fn + T` 进入超高性能（极速），再按一次自动恢复此前所在的静音/冷却/优化模式，附带无焦点浮层 OSD。
-- **独立「电源自动」配置页**：分别可视化配置 **拔电时 (DC)** 与 **插电时 (AC)** 触发动作（散热 / 刷新率 / 独显 / CPU 预设 / 键盘背光超时 / 自动亮度），每项均支持显式设为 **「保持不变」** 并支持一键试运行。
-- **电池充电护电**：自定义启停阈值（`50%~100%`）、出差「临时满充 100%」（拔电自动恢复护电）、ExpressCharge 快充。
-- **独立显卡模式（有独显时自动显示）**：`Eco` 纯核显（免重启禁用独显）/ `Standard` 混合 / `自动优化` + 一键释放唤醒独显的用户进程。
-- **防晃动降频开关（检测到重力传感器时自动显示）**：免重启禁用/恢复 `HID Sensor Collection V2`，根治游戏时轻微晃动触发 Intel DPTF Lap Mode 掉功耗的问题。
-- **免 UAC 开机自启**：基于标准 Windows Task Scheduler XML（兼容电池下开机启动、无 72 小时自动终止限制）。
+| Metric | Official Dell Optimizer / MyDell | **D-Helper (`v0.1.0`)** |
+| :--- | :---: | :---: |
+| **Package / Binary Size** | ~779 MB (multi-service suite) | **~1.04 MB** (single portable `.exe`) |
+| **Idle / Open Memory** | ~300 MB – 1,790 MB | **~5 MB (tray) / ~20 MB (panel open)** |
+| **Extra Kernel Drivers** | Multiple background services | **Zero** (pure Dell ACPI/WMI + Win32 API) |
+| **Discrete GPU Wake-Up** | Often wakes dGPU on UI open | **Never** (`Direct2D SOFTWARE` rendering, steady **`D3 0W`**) |
+| **UI Responsiveness** | Heavy Electron / .NET lag | **Zero-block 3-thread async engine** (~3.9 ms brightness drag) |
+| **CLI & Local HTTP API** | None | **19 CLI subcommands + `127.0.0.1:17620` JSON API** |
 
 ---
 
-## 🏗️ Architecture / 通用核心 + 声明式机型配置架构
+## 🎯 Core Features
+
+### 1. Native BIOS Thermal & Performance Control
+- Directly invokes Dell BIOS `BFn(17, 19)` thermal profiles (`Quiet` / `Cool` / `Optimized` / `Ultra Performance`) dynamically filtered by motherboard capability mask.
+- Per-mode customizable **Windows Power Mode** slider (`Best Power Efficiency` / `Balanced` / `Best Performance`) and **CPU tuning** (Turbo Boost mode, E-Core / P-Core max frequency caps, EPP, Intel hybrid scheduling policy).
+- **Smart `Fn + T` Memory Toggle**: Press `Fn + T` once to boost into Ultra Performance; press again to automatically restore your previous mode (`Quiet` / `Cool` / `Optimized`), accompanied by a focus-steal-free floating OSD.
+
+### 2. Dedicated AC / DC Power Automation (`Auto` Tab)
+- Visually configure independent rules for **On Battery (DC)** and **Plugged In (AC)**:
+  - Thermal Mode (`Quiet` / `Cool` / `Optimized` / `Ultra` / `Keep Unchanged`)
+  - Screen Refresh Rate (`Low Hz` / `High Hz` / `Keep Unchanged`)
+  - Discrete GPU Policy (`Eco` / `Standard` / `Keep Unchanged`)
+  - CPU Efficiency Preset (e.g., `P4 DC Sweetspot` vs stock `P0` / `Keep Unchanged`)
+  - Keyboard Backlight Battery Timeout & Optional Target Brightness slider
+- Every rule explicitly supports **Keep Unchanged** and includes a **Run Current Rule Now** test button.
+
+### 3. Discrete GPU Control & Zero Wake-Up (`RTX` / `AMD RX` / `iGPU`)
+- Automatically detects NVIDIA (`VEN_10DE`) and discrete AMD Radeon (`VEN_1002`) GPUs and adapts labels dynamically (e.g. `RTX 3050`, `RTX 3060`, `RTX 4060`).
+- **iGPU-only laptops** automatically hide the GPU card and display `iGPU Only` in the header.
+- Switch between **Eco (iGPU Only, reboot-free disable)**, **Standard (Hybrid)**, and **Optimized**, plus one-click **Stop GPU Apps** to release processes holding the dGPU awake.
+- Forces `D2D1_RENDER_TARGET_TYPE_SOFTWARE` so opening the panel never wakes your dGPU out of `D3 (0W)` sleep.
+
+### 4. Display Refresh Rate & Smooth WMI Brightness
+- Auto-detects supported refresh rates (`60 / 120 / 144 / 165 / 240 Hz`) and hides the refresh row on 60Hz-only panels.
+- Persistent WMI `BrightnessSession` on a dedicated coalescing worker thread eliminates UI stutter during rapid slider dragging.
+
+### 5. Battery Charge Limit & Health Protection
+- Native BIOS charging policies without entering BIOS Setup:
+  - **Custom Threshold** (independent `Start` and `Stop` sliders, `50% – 100%`)
+  - **100% Once (Travel Charge)** — temporarily charges to 100% and automatically returns to your custom limit once unplugged
+  - **ExpressCharge** fast charging
+
+### 6. Keyboard Backlight & Anti-Lap-Throttle Sensor Fix
+- Instant keyboard backlight control (`Off` / `Dim` / `Bright`) + battery timeout configuration.
+- **Anti-Lap-Throttle Switch** (auto-shown when `HID Sensor Collection V2` / gravity sensor is detected): Disable/re-enable the motion sensor without rebooting to fix Intel DPTF / Dell Lap Mode sudden power throttling when moving the laptop during gaming or heavy load.
+
+### 7. Safe BIOS Switches, Hidden Expert BIOS & Safety Net
+- Quick toggles for safe BIOS attributes: Power-on Lid Open, AC Power Recovery, Fn-Lock, Camera, Microphone, Bluetooth.
+- **Dual Safety Net**:
+  - **Reset App Settings (`config reset`)**: Resets only `config.json` without touching hardware settings.
+  - **Restore Pre-Install State (`baseline.json`)**: Snapshots original hardware states on first launch and restores thermal, charge threshold, refresh rate, brightness, GPU, sensor, safe BIOS toggles, stock DC CPU (`P0`), and removes the autostart task in one click before uninstalling.
+- **Hidden Expert BIOS Management**: Read-only NVRAM telemetry (`TCC Offset`, `ReBAR`, `S0ix`, `CFG Lock`) on verified profiles, plus full 100+ BIOS attribute viewer where dangerous items (`RemoteWipeInternalDrives`, `SecureBoot`, `EmbSataRaid`, `Password*`, etc.) are locked behind an in-panel red warning overlay and explicit CLI `--allow-danger` / HTTP API guard.
+
+### 8. Universal Dell Core + Declarative `models/*.json`
+- Runs out-of-the-box on modern Dell laptops via runtime hardware probing (`generic_dell.json` fallback).
+- Model-specific quirks and verified NVRAM offsets live purely in [`models/*.json`](models/) — embedded at compile time via `build.rs` and hot-overridable at runtime via `./models/*.json` next to `d-helper.exe`.
+- Contributing support for a new Dell model requires **1 JSON file and 0 lines of Rust code** (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+
+---
+
+## 💻 Supported Dell Models
+
+| Model | Dell SKU | Profile | Status | Notes |
+| :--- | :---: | :--- | :---: | :--- |
+| **Inspiron 16 Plus 7620** (3060 / 3050 / iGPU) | `0B71` / `0B72` | [`0B71_inspiron_16_plus_7620.json`](models/0B71_inspiron_16_plus_7620.json) | ✅ Verified | Full hardware verification (thermal, fans, NVRAM, anti-lap sensor, P4 DC sweetspot) |
+| **XPS 15 9520** | `0B19` | [`0B19_xps_15_9520.json`](models/0B19_xps_15_9520.json) | 🧪 Community Template | Generic Dell WMI + ADL-H preset; PRs welcome to mark verified |
+| **Inspiron 16 Plus 7630** | `0C06` | [`0C06_inspiron_16_plus_7630.json`](models/0C06_inspiron_16_plus_7630.json) | 🧪 Community Template | Generic Dell WMI + RPL-H preset |
+| **Dell G15 5520** | `0B4F` | [`0B4F_g15_5520.json`](models/0B4F_g15_5520.json) | 🧪 Community Template | Standard thermal/battery/display control |
+| **All Other Dell Laptops** | Any | [`generic_dell.json`](models/generic_dell.json) | ✅ Generic Fallback | Auto-probes model, dGPU, refresh rates & thermal mask; safely skips unverified NVRAM |
+
+---
+
+## 🚀 Installation & Quick Start
+
+1. Download **`d-helper.exe`** from the [**Releases**](https://github.com/zhaorongyuan/d-helper/releases) page (portable single file, no installer needed).
+2. Right-click → **Run as Administrator** (required for Dell ACPI/WMI hardware control and Task Scheduler autostart).
+3. D-Helper runs silently in the system tray. Check **Run on Startup** in the footer to create a UAC-free Windows Scheduled Task (configured to run cleanly on both AC and battery power).
+
+### Global Hotkeys
+- `Ctrl + Alt + G` — Show / hide main panel
+- `Ctrl + Alt + M` — Cycle thermal modes
+- `Ctrl + Alt + R` — Toggle Low / High refresh rate
+- `Ctrl + Alt + B` — Toggle Custom Charge Limit / 100% Once
+- `Fn + T` — Smart Ultra Performance toggle with memory restore & OSD
+- `Esc` — Close modal overlay or hide panel
+
+---
+
+## ⌨️ CLI & Local HTTP API
+
+The same `d-helper.exe` binary supports full CLI scripting (`--json` supported) and a local HTTP API (`http://127.0.0.1:17620`):
+
+```powershell
+# Hardware & profile diagnostics (sanitized, safe to attach to GitHub PRs/Issues)
+d-helper.exe probe
+
+# Full hardware telemetry
+d-helper.exe status
+d-helper.exe --json status
+
+# Thermal mode: quiet | cool | optimized | ultra
+d-helper.exe thermal quiet --with-profile
+
+# Battery charging policy
+d-helper.exe charge custom --start 50 --stop 70
+d-helper.exe charge full
+
+# Display refresh rate & brightness
+d-helper.exe refresh 60
+d-helper.exe brightness 50
+
+# Discrete GPU & anti-lap motion sensor
+d-helper.exe gpu status | eco | standard | apps | kill-apps
+d-helper.exe sensor status | disable | enable
+
+# Config reset & pre-uninstall baseline restore
+d-helper.exe config show | reset
+d-helper.exe baseline show | capture | restore
+
+# UAC-free autostart task
+d-helper.exe autostart status | install | remove
+```
+
+**Local HTTP API (`127.0.0.1:17620`)**:
+- `GET`: `/api/probe`, `/api/status`, `/api/status?full=1`, `/api/nvram`, `/api/bios`, `/api/services`, `/api/config`, `/api/baseline`
+- `POST`: `/api/thermal`, `/api/charge`, `/api/refresh`, `/api/brightness`, `/api/kbd`, `/api/gpu`, `/api/sensor`, `/api/bios`, `/api/config/reset`, `/api/baseline/restore`
+
+---
+
+## 🏗️ Architecture
 
 ```text
-domain (ModelProfile + DeviceCapabilities)  ←  hal (Probe + WMI + SetupAPI)  ←  service  ←  interfaces / ui  ←  main.rs
+domain (ModelProfile + DeviceCapabilities) ← hal (Probe + WMI + SetupAPI) ← service ← interfaces / ui ← main.rs
 ```
 
 ```text
 d-helper/
-├── build.rs                      # 编译期自动扫描 models/*.json 嵌入单文件 exe
-├── models/                       # 👈 机型专属配置区（社区 PR 只需新增 1 个 JSON）
-│   ├── generic_dell.json
-│   ├── 0B71_inspiron_16_plus_7620.json
-│   ├── 0B19_xps_15_9520.json
-│   ├── 0C06_inspiron_16_plus_7630.json
-│   └── 0B4F_g15_5520.json
+├── build.rs                # Compile-time auto-embedding of models/*.json
+├── models/                 # Declarative per-model JSON profiles (0-code PR extension)
+├── docs/screenshots/       # README showcase images
 └── src/
-    ├── main.rs                   # 极薄入口（37 行）
-    ├── domain/                   # 通用领域模型、ModelProfile 匹配引擎、DeviceCapabilities、双语词典、基线模型
-    ├── hal/                      # 通用硬件抽象层（probe、WMI/BFn/DDV、持久化 BrightnessSession、通用 dGPU/Sensor、NVRAM）
-    ├── service/                  # HardwareController 单一真源、AC/DC 自动化引擎、三线程异步 UiWorker
-    ├── interfaces/               # 全量 CLI（19 条子命令含 probe）与本地 HTTP JSON API (:17620)
-    └── ui/                       # 自适应纯软件 Direct2D GUI、深浅双主题、Win11 DWM 圆角、单实例托盘与 OSD
+    ├── main.rs             # Thin entry point (37 lines)
+    ├── domain/             # Types, ModelProfile matcher, DeviceCapabilities, i18n, baseline
+    ├── hal/                # Hardware abstraction (probe, Dell WMI/BFn/DDV, persistent brightness, dGPU/sensor, NVRAM)
+    ├── service/            # HardwareController single source of truth, AC/DC automation, 3-thread async UiWorker
+    ├── interfaces/         # 19 CLI subcommands + local HTTP JSON API
+    └── ui/                 # Adaptive software Direct2D GUI, Dark/Light themes, Win11 DWM rounded corners, tray & OSD
 ```
 
 ---
 
-## 🚀 Usage / 使用说明
-
-### 1. 托盘桌面版（推荐）
-直接以管理员身份双击运行 `d-helper.exe`（默认常驻右下角托盘，支持 `Ctrl+Alt+G` 随时呼出面板，`Ctrl+Alt+M` 循环散热，`Ctrl+Alt+R` 切高低刷新率，`Ctrl+Alt+B` 切护电/临时满充，`Esc` 关闭浮层或收起面板）。
-
-### 2. 命令行 CLI（同 `.exe` 直接调用，支持 `--json`）
-
-```powershell
-# 查看本机型号、SKU、匹配配置与硬件能力诊断（提 PR / Issue 必用）
-d-helper.exe probe
-
-# 查看全量硬件状态（支持 --json）
-d-helper.exe status
-d-helper.exe --json status
-
-# 散热模式: quiet | cool | optimized | ultra
-d-helper.exe thermal quiet --with-profile
-
-# 电池充放电策略
-d-helper.exe charge custom --start 50 --stop 70
-d-helper.exe charge full
-
-# 显示刷新率与亮度
-d-helper.exe refresh 60
-d-helper.exe brightness 50
-
-# 独立显卡与重力传感器
-d-helper.exe gpu status | eco | standard | apps | kill-apps
-d-helper.exe sensor status | disable | enable
-
-# 卸载前基线还原 & 仅重置软件配置
-d-helper.exe baseline show | capture | restore
-d-helper.exe config show | reset
-
-# 免 UAC 登录自启（插电与电池开机均生效）
-d-helper.exe autostart status | install | remove
-```
-
-### 3. 本地 HTTP JSON API（默认 `http://127.0.0.1:17620`）
-
-- **GET**：`/api/probe` · `/api/status` · `/api/status?full=1` · `/api/nvram` · `/api/bios` · `/api/services` · `/api/config` · `/api/baseline`
-- **POST**：`/api/thermal` · `/api/charge` · `/api/refresh` · `/api/brightness` · `/api/kbd` · `/api/gpu` · `/api/sensor` · `/api/bios` · `/api/config/reset` · `/api/baseline/restore`
-
----
-
-## 🛠️ Build from Source / 从源码编译
+## 🛠️ Build from Source
 
 Requires Rust (`stable-x86_64-pc-windows-gnu` or `x86_64-pc-windows-msvc`):
 
@@ -132,13 +213,24 @@ cargo build --release
 # Output: target/release/d-helper.exe
 ```
 
-> **提示**：你也可以无需重新编译，直接在 `d-helper.exe` 同目录新建 `models/<your_model>.json`，启动时会自动热加载覆盖内置配置，测试通过后再提交 PR！
+> **Tip**: You can test new model profiles without recompiling — drop a JSON file into `./models/` next to `d-helper.exe` and restart to hot-override embedded profiles.
 
-## 🤝 Contributing / 贡献新机型
+---
 
-请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)——只需运行 `d-helper.exe probe` 并在 `models/` 目录提交 1 个 JSON 文件即可让你的 Dell 机型获得原生深度适配！
+## 🤝 Contributing
 
-## ⚠️ Disclaimer & License
+Want native verified support for your Dell laptop? Run `d-helper.exe probe` and submit a single JSON profile under `models/`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the step-by-step guide.
 
-本项目直接调用 Dell 官方 ACPI/WMI 与 Windows 原生电源/设备接口，高危 BIOS 项默认受强门禁保护。请确认知晓风险后再使用 `--allow-danger`。  
-Licensed under the **MIT License** — see [LICENSE](LICENSE).
+---
+
+## ⚠️ Disclaimer
+
+- **Independent Open-Source Project**: D-Helper is an independent community project inspired by [seerge/g-helper](https://github.com/seerge/g-helper). It is **not affiliated with, endorsed by, or officially supported by Dell Technologies Inc.** All product names, trademarks, and registered trademarks are property of their respective owners.
+- **Hardware & BIOS Risk Notice**: This software directly interacts with Dell ACPI/WMI interfaces, Windows power plans, PnP device states, and optional BIOS attributes. Although dangerous BIOS attributes are protected behind explicit confirmation dialogs and `--allow-danger` guards, modifying thermal limits, power policies, or BIOS settings always carries inherent risk.
+- **Use at Your Own Risk**: This software is provided **"AS IS"**, without warranty of any kind, express or implied, in accordance with Sections 15–17 of the GNU General Public License v3.0. In no event shall the authors or contributors be liable for any hardware damage, data loss, overheating, warranty voiding, or system instability arising from the use or misuse of this software. Always back up important data before modifying BIOS settings.
+
+---
+
+## 📄 License
+
+D-Helper is free and open-source software licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE) for the full license text.
