@@ -24,10 +24,20 @@ pub struct HardwareBaseline {
 
 impl HardwareBaseline {
     pub fn baseline_path() -> PathBuf {
-        std::env::current_exe()
+        let local = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|d| d.join("baseline.json")))
-            .unwrap_or_else(|| PathBuf::from("baseline.json"))
+            .unwrap_or_else(|| PathBuf::from("baseline.json"));
+        if local.exists() {
+            return local;
+        }
+        if let Some(dir) = crate::domain::config::AppConfig::fallback_data_dir() {
+            let fb = dir.join("baseline.json");
+            if fb.exists() {
+                return fb;
+            }
+        }
+        local
     }
 
     pub fn exists() -> bool {
@@ -41,7 +51,16 @@ impl HardwareBaseline {
 
     pub fn save(&self) -> Result<(), String> {
         let txt = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        fs::write(Self::baseline_path(), txt).map_err(|e| e.to_string())
+        if fs::write(Self::baseline_path(), &txt).is_ok() {
+            return Ok(());
+        }
+        if let Some(dir) = crate::domain::config::AppConfig::fallback_data_dir() {
+            let _ = fs::create_dir_all(&dir);
+            let fb = dir.join("baseline.json");
+            fs::write(&fb, &txt).map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        Err("Failed to write baseline.json".into())
     }
 
     pub fn now_unix_secs() -> u64 {

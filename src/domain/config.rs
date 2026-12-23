@@ -261,11 +261,25 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    pub fn fallback_data_dir() -> Option<PathBuf> {
+        std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("d-helper"))
+    }
+
     pub fn config_path() -> PathBuf {
-        std::env::current_exe()
+        let local = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|d| d.join("config.json")))
-            .unwrap_or_else(|| PathBuf::from("config.json"))
+            .unwrap_or_else(|| PathBuf::from("config.json"));
+        if local.exists() {
+            return local;
+        }
+        if let Some(dir) = Self::fallback_data_dir() {
+            let fb = dir.join("config.json");
+            if fb.exists() {
+                return fb;
+            }
+        }
+        local
     }
 
     pub fn load() -> Self {
@@ -283,7 +297,16 @@ impl AppConfig {
     pub fn save(&self) -> Result<(), String> {
         let path = Self::config_path();
         let txt = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        fs::write(&path, txt).map_err(|e| e.to_string())
+        if fs::write(&path, &txt).is_ok() {
+            return Ok(());
+        }
+        if let Some(dir) = Self::fallback_data_dir() {
+            let _ = fs::create_dir_all(&dir);
+            let fb = dir.join("config.json");
+            fs::write(&fb, &txt).map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        Err(format!("Failed to write {}", path.display()))
     }
 }
 

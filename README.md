@@ -51,7 +51,7 @@
 
 ## ✨ Why D-Helper?
 
-| Metric | Official Dell Optimizer / MyDell | **D-Helper (`v0.1.0`)** |
+| Metric | Official Dell Optimizer / MyDell | **D-Helper** |
 | :--- | :---: | :---: |
 | **Package / Binary Size** | ~779 MB (multi-service suite) | **~1.04 MB** (single portable `.exe`) |
 | **Idle / Open Memory** | ~300 MB – 1,790 MB | **~5 MB (tray) / ~20 MB (panel open)** |

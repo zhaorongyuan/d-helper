@@ -1,8 +1,8 @@
 # D-Helper 开发与真机测试全过程报告
 
-> **最新基线版本**：**`v0.1.0`**（Dell 全系通用轻量控制中心，通用内核 + `models/*.json` 声明式机型配置，上一基线 `v0.001` 为 7620 专用版）  
+> **最新基线版本**：**`v0.1.1`**（Dell 全系通用轻量控制中心，含自动 UAC 提权与零崩溃秒退修复；上一基线 `v0.1.0` / `v0.001`）  
 > **测试日期**：2026-12-23  
-> **成品体积**：`d-helper.exe` **`1,093,632 bytes (~1.04 MB)`**（单文件绿色版，0 警告编译，**16/16 单元测试通过**，对比 Dell Optimizer `779 MB` 缩小约 **750 倍**）  
+> **成品体积**：`d-helper.exe` **`1,098,752 bytes (~1.05 MB)`**（单文件绿色版，0 警告编译，**16/16 单元测试通过**，对比 Dell Optimizer `779 MB` 缩小约 **740 倍**）  
 > **开发环境**：本机 Windows (`rustc 1.100.1`, `stable-x86_64-pc-windows-gnu`)  
 > **实测验证机型**：`mydell`（`192.168.124.101`, Dell Inspiron 16 Plus 7620 / SKU `0B71` / BIOS `1.39.0` / `i7-12700H` + `RTX 3060` / `2560×1600 @ 165Hz`）
 
@@ -90,6 +90,11 @@
     - `matched_profile_id`: `"inspiron_16_plus_7620"`，`match_method`: **`"sku"`**，`profile_verified`: **`true`**
     - `dgpu_present`: `true` (`RTX 3060`)，`display`: `2560×1600 @ 165Hz` (`60Hz / 165Hz` 双档)，`motion_sensor_present`: `true`，`fan_count`: `2`，`temp_sensor_count`: `7`，`bios_attr_count`: `102`，`nvram_offsets_configured`: `true`
   - **GUI 视觉与资源实测**：Session 1 交互桌面实拍截图验收通过（动态抬头 `Inspiron 16 Plus 7620`、`RTX 3060: D3(0W)`、`60 Hz / 165 Hz`、无任何文字重叠或裁切）；面板展开私有内存 **`20.39 ~ 22.34 MB`**，持续运行全程 **RTX 3060 保持 `D3(0W)` (`is_awake=false`, `apps=0`)**。
+
+- **`v0.1.1` 真机缺陷修复回归（`C:\Program Files\d-helper\d-helper.exe`）**：
+  1. **双击自动 UAC 提权 & UIPI 单实例唤醒**：解决从 `C:\Program Files\` 普通双击导致 Dell WMI 温度/风扇/充电策略 `ACCESS_DENIED` 的问题；已运行实例再次双击直接唤醒不弹 UAC，并增加 `%APPDATA%\d-helper\` 只读目录回退；
+  2. **修复退出延迟与 `ntdll.dll 0xc000000d` 闪退**：点击「退出」立刻隐藏窗口并清除托盘图标，在 `CoUninitialize()` 之前显式释放 TLS 中 Direct2D COM 对象；
+  3. **实机复测通过**：`Thermal=ultra`、`Charge=Custom(50-70%)`、`MaxTemp=42°C`、`Fans=2`、`RTX 3060=D3(0W)`，实测点击「退出」秒退且事件查看器 **`NEW_CRASH_EVENTS=0`**。
 
 ---
 

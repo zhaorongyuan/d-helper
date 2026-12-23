@@ -1,12 +1,16 @@
 use crate::domain::config::ThermalProfileConfig;
 use crate::domain::model_profile::CpuSweetspotPreset;
 use std::process::Command;
-use windows::core::{GUID, PCWSTR};
-use windows::Win32::Foundation::{LocalFree, HLOCAL};
+use windows::core::{w, GUID, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Power::{
     PowerGetActiveScheme, PowerSetActiveScheme, PowerWriteACValueIndex, PowerWriteDCValueIndex,
 };
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 // Standard Windows Power Overlay GUIDs
 const OVERLAY_EFFICIENCY: GUID = GUID::from_u128(0x961cc777_2547_4f9d_8174_7d86181b8a7a);
@@ -34,6 +38,51 @@ fn load_powrprof_fn<T>(name: &[u8]) -> Option<T> {
         let h = LoadLibraryW(PCWSTR(dll.as_ptr())).ok()?;
         let p = GetProcAddress(h, windows::core::PCSTR(name.as_ptr()))?;
         Some(std::mem::transmute_copy(&p))
+    }
+}
+
+pub fn is_elevated() -> bool {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elev = TOKEN_ELEVATION::default();
+        let mut ret_len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&mut elev as *mut TOKEN_ELEVATION).cast()),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        ok && elev.TokenIsElevated != 0
+    }
+}
+
+pub fn relaunch_elevated(start_visible: bool) -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let exe_w: Vec<u16> = exe.to_string_lossy().encode_utf16().chain(Some(0)).collect();
+    let args = if start_visible {
+        "gui --show --no-elevate"
+    } else {
+        "gui --no-elevate"
+    };
+    let args_w: Vec<u16> = args.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let res = ShellExecuteW(
+            None,
+            w!("runas"),
+            PCWSTR(exe_w.as_ptr()),
+            PCWSTR(args_w.as_ptr()),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+        (res.0 as isize) > 32
     }
 }
 

@@ -40,14 +40,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_CONTROL, MOD_NOREPEAT, VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyIcon, DispatchMessageW, FindWindowW, GetClientRect,
-    GetCursorPos, GetMessageW, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW,
-    SetCursor, SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage, HICON,
-    HWND_TOPMOST, IDC_ARROW, IDC_HAND, MSG, PBT_APMPOWERSTATUSCHANGE, SWP_SHOWWINDOW, SW_HIDE,
-    WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
-    WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WNDCLASSW, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow,
+    DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos, GetMessageW, LoadCursorW,
+    PostMessageW, PostQuitMessage, RegisterClassW, SetCursor, SetForegroundWindow, SetWindowPos,
+    ShowWindow, TranslateMessage, HICON, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MSG, MSGFLT_ALLOW,
+    PBT_APMPOWERSTATUSCHANGE, SWP_SHOWWINDOW, SW_HIDE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED,
+    WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SETTINGCHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -148,6 +148,19 @@ fn initial_placeholder_status(ctrl: &HardwareController) -> FullStatusSnapshot {
     }
 }
 
+/// Wakes an already-running D-Helper instance without prompting UAC (allowed via ChangeWindowMessageFilterEx).
+pub fn try_wake_existing_instance() -> bool {
+    unsafe {
+        if let Ok(existing) = FindWindowW(w!("DHelperMainPanelClass"), PCWSTR::null()) {
+            if !existing.0.is_null() {
+                let _ = PostMessageW(existing, WM_SHOW_EXISTING, WPARAM(0), LPARAM(0));
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub fn run_tray_gui(ctrl: HardwareController, start_visible: bool) -> Result<(), String> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -157,12 +170,8 @@ pub fn run_tray_gui(ctrl: HardwareController, start_visible: bool) -> Result<(),
     let single_mutex = unsafe { CreateMutexW(None, true, w!("Local\\DHelper_SingleInstance_v1")) };
     if let Ok(h_mutex) = single_mutex {
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            let _ = try_wake_existing_instance();
             unsafe {
-                if let Ok(existing) = FindWindowW(w!("DHelperMainPanelClass"), PCWSTR::null()) {
-                    if !existing.0.is_null() {
-                        let _ = PostMessageW(existing, WM_SHOW_EXISTING, WPARAM(0), LPARAM(0));
-                    }
-                }
                 let _ = CloseHandle(h_mutex);
             }
             return Ok(());
@@ -173,10 +182,19 @@ pub fn run_tray_gui(ctrl: HardwareController, start_visible: bool) -> Result<(),
         unsafe {
             let _ = CloseHandle(_keep_alive);
         }
+        if res.is_ok() {
+            // Instant, crash-free exit after all GUI, COM, tray, and hotkey handles are cleanly released
+            // (prevents detached WMI/HTTP background threads from racing with CRT/ntdll teardown).
+            std::process::exit(0);
+        }
         return res;
     }
 
-    run_tray_gui_inner(ctrl, start_visible)
+    let res = run_tray_gui_inner(ctrl, start_visible);
+    if res.is_ok() {
+        std::process::exit(0);
+    }
+    res
 }
 
 fn run_tray_gui_inner(ctrl: HardwareController, start_visible: bool) -> Result<(), String> {
@@ -213,6 +231,8 @@ fn run_tray_gui_inner(ctrl: HardwareController, start_visible: bool) -> Result<(
         .map_err(|e| format!("CreateWindowExW failed: {e}"))?;
 
         apply_win11_dwm_style(hwnd, is_dark);
+        // Allow non-elevated second-instance launches to wake this elevated window without UAC
+        let _ = ChangeWindowMessageFilterEx(hwnd, WM_SHOW_EXISTING, MSGFLT_ALLOW, None);
 
         let surface = RenderSurface::new_software(hwnd, PANEL_DIP_W as u32, PANEL_DIP_H as u32, is_dark)?;
         let hicon = tray::create_tray_icon();
@@ -321,11 +341,17 @@ fn run_tray_gui_inner(ctrl: HardwareController, start_visible: bool) -> Result<(
         }
 
         stop_flag.store(true, Ordering::SeqCst);
+        let _ = ShowWindow(hwnd, SW_HIDE);
         let _ = UnregisterHotKey(hwnd, HK_TOGGLE_PANEL);
         let _ = UnregisterHotKey(hwnd, HK_CYCLE_THERMAL);
         let _ = UnregisterHotKey(hwnd, HK_TOGGLE_REFRESH);
         let _ = UnregisterHotKey(hwnd, HK_TOGGLE_FULL);
         tray::remove_tray_icon(hwnd);
+        // Release all Direct2D/DirectWrite COM objects stored in TLS BEFORE DestroyWindow & CoUninitialize()!
+        APP.with(|c| {
+            *c.borrow_mut() = None;
+        });
+        let _ = DestroyWindow(hwnd);
         let _ = DestroyIcon(hicon);
     }
     Ok(())
@@ -401,6 +427,19 @@ impl UiApp {
         unsafe {
             let _ = ReleaseCapture();
             let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+    }
+
+    fn request_quit(&mut self) {
+        self.visible = false;
+        self.stop_flag.store(true, Ordering::SeqCst);
+        self.worker.set_visible(false);
+        self.worker.set_dragging(false);
+        unsafe {
+            let _ = ReleaseCapture();
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+            tray::remove_tray_icon(self.hwnd);
+            PostQuitMessage(0);
         }
     }
 
@@ -768,7 +807,7 @@ impl UiApp {
                 self.worker.send(WorkerCmd::SetAutostart(install));
             }
             "btn_quit" => {
-                unsafe { PostQuitMessage(0); }
+                self.request_quit();
                 return;
             }
 
@@ -1041,7 +1080,7 @@ impl UiApp {
             TrayAction::ThermalUltra => self.handle_click("th_ultra"),
             TrayAction::RefreshLow => self.handle_click("hz_low"),
             TrayAction::RefreshHigh => self.handle_click("hz_high"),
-            TrayAction::Quit => unsafe { PostQuitMessage(0) },
+            TrayAction::Quit => self.request_quit(),
         }
     }
 

@@ -27,6 +27,8 @@ pub enum Commands {
     Gui {
         #[arg(long)]
         show: bool,
+        #[arg(long, hide = true)]
+        no_elevate: bool,
     },
     /// 查看完整硬件、散热、风扇、电池、独显与屏幕状态
     Status,
