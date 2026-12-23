@@ -1,4 +1,5 @@
 use crate::domain::config::ThermalProfileConfig;
+use crate::domain::model_profile::CpuSweetspotPreset;
 use std::process::Command;
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Foundation::{LocalFree, HLOCAL};
@@ -118,19 +119,22 @@ pub fn apply_cpu_profile(cfg: &ThermalProfileConfig, on_ac: bool) -> Result<(), 
     Ok(())
 }
 
-pub fn apply_p4_dc_sweetspot() -> Result<(), String> {
-    let p4 = ThermalProfileConfig {
-        overlay: "none".into(),
-        apply_cpu_tuning: true,
-        turbo_boost: 2,
-        e_max_mhz: 3200,
-        p_max_mhz: 3000,
-        epp: 50,
-        sched_policy: 4,
-        p_core_max_pct: 100,
-        on_enter_cmd: String::new(),
+pub fn apply_sweetspot_dc(preset: Option<&CpuSweetspotPreset>) -> Result<(), String> {
+    let profile = match preset {
+        Some(p) => p.to_thermal_profile(),
+        None => ThermalProfileConfig {
+            overlay: "none".into(),
+            apply_cpu_tuning: true,
+            turbo_boost: 2,
+            e_max_mhz: 3200,
+            p_max_mhz: 3000,
+            epp: 50,
+            sched_policy: 4,
+            p_core_max_pct: 100,
+            on_enter_cmd: String::new(),
+        },
     };
-    apply_cpu_profile(&p4, false)
+    apply_cpu_profile(&profile, false)
 }
 
 pub fn apply_p0_dc_default() -> Result<(), String> {

@@ -2,7 +2,7 @@
 name = "d-helper"
 version = "0.1.0"
 edition = "2021"
-description = "Lightweight G-Helper style native hardware control center for Dell Inspiron 16 Plus 7620 (0B71)"
+description = "Lightweight universal native Rust hardware control center for Dell laptops (G-Helper inspired, zero drivers, zero dGPU wake-up)"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

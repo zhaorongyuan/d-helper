@@ -1,3 +1,4 @@
+use crate::domain::model_profile::NvramOffsets;
 use crate::domain::types::UefiNvramInfo;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
@@ -67,33 +68,37 @@ fn read_uefi_var(name: &str, guid: &str, max_len: usize) -> Option<Vec<u8>> {
     }
 }
 
-/// Read-only UEFI NVRAM snapshot verified against Dell 0B71 BIOS 1.39.0 / 1.41.0 IFR layouts
-pub fn read_uefi_nvram_info() -> UefiNvramInfo {
+/// Read-only UEFI NVRAM snapshot strictly driven by verified ModelProfile.nvram_offsets.
+/// Safely returns `readable = false` on models without verified offsets so wrong bytes are never shown.
+pub fn read_uefi_nvram_info(offsets: Option<&NvramOffsets>) -> UefiNvramInfo {
     let mut info = UefiNvramInfo::default();
+    let Some(off) = offsets else {
+        return info;
+    };
     if !enable_sys_env_priv() {
         return info;
     }
-    if let Some(c) = read_uefi_var("CpuSetup", "b08f97ff-e6e8-4193-a997-5e9e9b0adb32", 2048) {
-        if c.len() > 0x0381 {
+    if let Some(c) = read_uefi_var("CpuSetup", &off.cpu_setup_guid, 4096) {
+        if c.len() >= off.cpu_setup_min_len {
             info.readable = true;
-            info.tcc_offset_c = c[0x007F];
+            info.tcc_offset_c = c[off.tcc_offset];
             info.tj_max_effective_c = 100u8.saturating_sub(info.tcc_offset_c);
-            info.cfg_lock = c[0x0043] != 0;
-            info.oc_lock = c[0x010E] != 0;
-            info.undervolt_protection = c[0x0381] != 0;
-            info.acoustic_noise_mitigation = c[0x01FC] != 0;
+            info.cfg_lock = c[off.cfg_lock] != 0;
+            info.oc_lock = c[off.oc_lock] != 0;
+            info.undervolt_protection = c[off.uv_protection] != 0;
+            info.acoustic_noise_mitigation = c[off.acoustic_noise] != 0;
         }
     }
-    if let Some(s) = read_uefi_var("Setup", "ec87d643-eba4-4bb5-a1e5-3f3e36b20da9", 4096) {
-        if s.len() > 0x06B1 {
-            info.native_aspm = s[0x0012] != 0;
-            info.low_power_s0_idle = s[0x001C] != 0;
-            info.intel_dtt = s[0x06B1] != 0;
+    if let Some(s) = read_uefi_var("Setup", &off.setup_guid, 4096) {
+        if s.len() >= off.setup_min_len {
+            info.native_aspm = s[off.native_aspm] != 0;
+            info.low_power_s0_idle = s[off.s0ix] != 0;
+            info.intel_dtt = s[off.intel_dtt] != 0;
         }
     }
-    if let Some(sa) = read_uefi_var("SaSetup", "72c5e28c-7783-43a1-8767-fad73fccafa4", 2048) {
-        if sa.len() > 0x042B {
-            info.resizable_bar = sa[0x042B] != 0;
+    if let Some(sa) = read_uefi_var("SaSetup", &off.sa_setup_guid, 4096) {
+        if sa.len() >= off.sa_setup_min_len {
+            info.resizable_bar = sa[off.rebar] != 0;
         }
     }
     info

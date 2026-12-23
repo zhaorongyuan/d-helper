@@ -1,13 +1,17 @@
 use crate::domain::baseline::HardwareBaseline;
+use crate::domain::capabilities::{
+    pick_refresh_bounds, short_gpu_name, DeviceCapabilities, ProbeReport, SystemIdentity,
+};
 use crate::domain::config::AppConfig;
 use crate::domain::i18n::{thermal_name, Lang};
+use crate::domain::model_profile::ModelProfile;
 use crate::domain::types::{
     is_dangerous_bios_attr, BiosAttrWithRisk, FanReading, FullStatusSnapshot, GpuAppEntry,
     GpuStatus, SensorStatus, ServiceInfo, TempReading, ThermalMode, UefiNvramInfo,
 };
-use crate::hal::{dell_wmi, device, display, nvram, power, wmi_client::ComGuard};
+use crate::hal::{dell_wmi, device, display, nvram, power, probe, wmi_client::ComGuard};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const BASELINE_SAFE_BIOS_ATTRS: &[&str] = &[
     "PowerOnLidOpen",
@@ -31,6 +35,8 @@ pub struct HardwareController {
     last_non_ultra: Arc<Mutex<ThermalMode>>,
     /// Exact mode captured right when Fn+T entered Ultra Performance
     fnt_saved_mode: Arc<Mutex<Option<ThermalMode>>>,
+    /// Lazily probed SystemIdentity + matched ModelProfile (populated once per process)
+    identity_profile: Arc<OnceLock<(SystemIdentity, ModelProfile, &'static str)>>,
 }
 
 impl HardwareController {
@@ -50,11 +56,70 @@ impl HardwareController {
             autostart_cache: Arc::new(AtomicBool::new(false)),
             last_non_ultra: Arc::new(Mutex::new(ThermalMode::Optimized)),
             fnt_saved_mode: Arc::new(Mutex::new(None)),
+            identity_profile: Arc::new(OnceLock::new()),
         }
     }
 
     pub fn load_default() -> Self {
         Self::new(AppConfig::load())
+    }
+
+    pub fn identity_and_profile(&self) -> &(SystemIdentity, ModelProfile, &'static str) {
+        self.identity_profile.get_or_init(|| {
+            let id = probe::read_system_identity();
+            let (prof, how) = ModelProfile::resolve(&id.baseboard_sku, &id.model);
+            (id, prof, how)
+        })
+    }
+
+    pub fn system_identity(&self) -> SystemIdentity {
+        self.identity_and_profile().0.clone()
+    }
+
+    pub fn model_profile(&self) -> ModelProfile {
+        self.identity_and_profile().1.clone()
+    }
+
+    pub fn derive_capabilities(&self, st: &FullStatusSnapshot) -> DeviceCapabilities {
+        let (id, prof, _) = self.identity_and_profile();
+        DeviceCapabilities::derive(
+            id,
+            prof,
+            &st.gpu,
+            st.display.as_ref(),
+            &st.motion_sensor,
+            st.supported_mask,
+        )
+    }
+
+    /// Generates a sanitized hardware diagnostic report (`d-helper probe` / `GET /api/probe`) for GitHub PRs
+    pub fn build_probe_report(&self) -> ProbeReport {
+        let (id, prof, how) = self.identity_and_profile();
+        let st = self.status_cached();
+        let (low_hz, high_hz, multi_hz) = pick_refresh_bounds(st.display.as_ref());
+        let bios_attr_count = dell_wmi::bios_list_all().map(|v| v.len()).unwrap_or(0);
+        ProbeReport {
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            identity: id.clone(),
+            matched_profile_id: prof.id.clone(),
+            matched_profile_name: prof.display_name.clone(),
+            match_method: (*how).to_string(),
+            profile_verified: prof.verified,
+            thermal_supported_mask: st.supported_mask,
+            dgpu_present: st.gpu.present,
+            dgpu_name: st.gpu.name.clone(),
+            dgpu_short_name: short_gpu_name(&st.gpu.name),
+            display: st.display.clone(),
+            refresh_low_hz: low_hz,
+            refresh_high_hz: high_hz,
+            multi_refresh_supported: multi_hz,
+            motion_sensor_present: st.motion_sensor.present,
+            motion_sensor_name: st.motion_sensor.name.clone(),
+            nvram_offsets_configured: prof.nvram_offsets.is_some(),
+            fan_count: st.fans.len(),
+            temp_sensor_count: st.temps.len(),
+            bios_attr_count,
+        }
     }
 
     pub fn config_snapshot(&self) -> AppConfig {
@@ -183,8 +248,13 @@ impl HardwareController {
         if b.kbd_backlight != "Unknown" {
             let _ = self.set_kbd_backlight(&b.kbd_backlight);
         }
-        let _ = device::set_gpu_eco_mode(!b.gpu_enabled);
-        let _ = device::set_motion_sensor_enabled(b.motion_sensor_enabled);
+        if self.get_gpu_status().present {
+            let _ = device::set_gpu_eco_mode(!b.gpu_enabled);
+        }
+        let sensor_quirk = self.model_profile().motion_sensor;
+        if device::get_motion_sensor_status_for(&sensor_quirk).present {
+            let _ = device::set_motion_sensor_enabled_for(&sensor_quirk, b.motion_sensor_enabled);
+        }
         for (attr, val) in &b.safe_bios_attrs {
             let _ = self.set_bios_attr_guarded(attr, val, false);
         }
@@ -331,8 +401,9 @@ impl HardwareController {
             None => ("unknown".into(), "未知".into(), 0, 0),
         };
         let display = display::get_display_info().ok();
-        let gpu = device::get_nvidia_gpu_status();
-        let motion_sensor = device::get_motion_sensor_status();
+        let gpu = device::get_discrete_gpu_status();
+        let sensor_quirk = self.model_profile().motion_sensor;
+        let motion_sensor = device::get_motion_sensor_status_for(&sensor_quirk);
         let power_overlay = power::get_power_overlay();
 
         FullStatusSnapshot {
@@ -379,7 +450,7 @@ impl HardwareController {
         }
         match auto.cpu_preset.as_str() {
             "p4" => {
-                let _ = power::apply_p4_dc_sweetspot();
+                let _ = self.apply_p4_dc_sweetspot();
             }
             "p0" => {
                 let _ = power::apply_p0_dc_default();
@@ -453,7 +524,8 @@ impl HardwareController {
     }
 
     pub fn apply_p4_dc_sweetspot(&self) -> Result<(), String> {
-        power::apply_p4_dc_sweetspot()
+        let prof = self.model_profile();
+        power::apply_sweetspot_dc(prof.cpu_sweetspot_dc.as_ref())
     }
 
     pub fn apply_p0_dc_default(&self) -> Result<(), String> {
@@ -562,7 +634,7 @@ impl HardwareController {
     // ------------------------------------------------------------------------
 
     pub fn get_gpu_status(&self) -> GpuStatus {
-        device::get_nvidia_gpu_status()
+        device::get_discrete_gpu_status()
     }
 
     pub fn set_gpu_eco(&self, eco: bool, persist_pref: bool) -> Result<GpuStatus, String> {
@@ -594,11 +666,13 @@ impl HardwareController {
     }
 
     pub fn get_motion_sensor_status(&self) -> SensorStatus {
-        device::get_motion_sensor_status()
+        let q = self.model_profile().motion_sensor;
+        device::get_motion_sensor_status_for(&q)
     }
 
     pub fn set_motion_sensor_enabled(&self, enable: bool) -> Result<SensorStatus, String> {
-        device::set_motion_sensor_enabled(enable)
+        let q = self.model_profile().motion_sensor;
+        device::set_motion_sensor_enabled_for(&q, enable)
     }
 
     pub fn list_services(&self) -> Vec<ServiceInfo> {
@@ -655,7 +729,8 @@ impl HardwareController {
     }
 
     pub fn read_nvram(&self) -> UefiNvramInfo {
-        nvram::read_uefi_nvram_info()
+        let prof = self.model_profile();
+        nvram::read_uefi_nvram_info(prof.nvram_offsets.as_ref())
     }
 
     // ------------------------------------------------------------------------

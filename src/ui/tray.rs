@@ -18,8 +18,8 @@ pub enum TrayAction {
     ThermalCool,
     ThermalOptimized,
     ThermalUltra,
-    Refresh60,
-    Refresh165,
+    RefreshLow,
+    RefreshHigh,
     Quit,
 }
 
@@ -96,21 +96,44 @@ pub unsafe fn remove_tray_icon(hwnd: HWND) {
     let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
 }
 
-pub unsafe fn show_tray_context_menu(hwnd: HWND) -> Option<TrayAction> {
+fn wide_z(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub unsafe fn show_tray_context_menu(
+    hwnd: HWND,
+    is_en: bool,
+    low_hz: u32,
+    high_hz: u32,
+    multi_hz: bool,
+) -> Option<TrayAction> {
     let Ok(menu) = CreatePopupMenu() else {
         return None;
     };
-    let _ = AppendMenuW(menu, MF_STRING, 101, w!("打开控制面板 (Ctrl+Alt+G)"));
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING,
+        101,
+        if is_en {
+            w!("Open Control Panel (Ctrl+Alt+G)")
+        } else {
+            w!("打开控制面板 (Ctrl+Alt+G)")
+        },
+    );
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-    let _ = AppendMenuW(menu, MF_STRING, 201, w!("散热: 静音 (Quiet)"));
-    let _ = AppendMenuW(menu, MF_STRING, 202, w!("散热: 冷却 (Cool)"));
-    let _ = AppendMenuW(menu, MF_STRING, 203, w!("散热: 优化 (Optimized)"));
-    let _ = AppendMenuW(menu, MF_STRING, 204, w!("散热: 极速 (Ultra)"));
+    let _ = AppendMenuW(menu, MF_STRING, 201, if is_en { w!("Thermal: Quiet") } else { w!("散热: 静音 (Quiet)") });
+    let _ = AppendMenuW(menu, MF_STRING, 202, if is_en { w!("Thermal: Cool") } else { w!("散热: 冷却 (Cool)") });
+    let _ = AppendMenuW(menu, MF_STRING, 203, if is_en { w!("Thermal: Optimized") } else { w!("散热: 优化 (Optimized)") });
+    let _ = AppendMenuW(menu, MF_STRING, 204, if is_en { w!("Thermal: Ultra") } else { w!("散热: 极速 (Ultra)") });
+    if multi_hz {
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let l1 = wide_z(&if is_en { format!("Display: {low_hz} Hz") } else { format!("屏幕: {low_hz} Hz") });
+        let l2 = wide_z(&if is_en { format!("Display: {high_hz} Hz") } else { format!("屏幕: {high_hz} Hz") });
+        let _ = AppendMenuW(menu, MF_STRING, 301, PCWSTR(l1.as_ptr()));
+        let _ = AppendMenuW(menu, MF_STRING, 302, PCWSTR(l2.as_ptr()));
+    }
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-    let _ = AppendMenuW(menu, MF_STRING, 301, w!("屏幕: 60 Hz"));
-    let _ = AppendMenuW(menu, MF_STRING, 302, w!("屏幕: 165 Hz"));
-    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-    let _ = AppendMenuW(menu, MF_STRING, 999, w!("退出 D-Helper"));
+    let _ = AppendMenuW(menu, MF_STRING, 999, if is_en { w!("Quit D-Helper") } else { w!("退出 D-Helper") });
 
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
@@ -133,8 +156,8 @@ pub unsafe fn show_tray_context_menu(hwnd: HWND) -> Option<TrayAction> {
         202 => Some(TrayAction::ThermalCool),
         203 => Some(TrayAction::ThermalOptimized),
         204 => Some(TrayAction::ThermalUltra),
-        301 => Some(TrayAction::Refresh60),
-        302 => Some(TrayAction::Refresh165),
+        301 => Some(TrayAction::RefreshLow),
+        302 => Some(TrayAction::RefreshHigh),
         999 => Some(TrayAction::Quit),
         _ => None,
     }

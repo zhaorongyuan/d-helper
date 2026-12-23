@@ -10,7 +10,7 @@ use std::sync::Arc;
 #[command(
     name = "d-helper",
     version,
-    about = "Dell Inspiron 16 Plus 7620 (0B71) 零驱动原生控制中心 (GUI + CLI + HTTP API)"
+    about = "Dell 全系轻量零驱动原生控制中心 (GUI + CLI + HTTP API)"
 )]
 pub struct Cli {
     /// Output machine-readable JSON
@@ -30,6 +30,8 @@ pub enum Commands {
     },
     /// 查看完整硬件、散热、风扇、电池、独显与屏幕状态
     Status,
+    /// 输出脱敏机型能力诊断报告（含主板 SKU / 匹配配置 / 显卡 / 刷新率，便于向 GitHub 提交新机型 PR）
+    Probe,
     /// 切换散热模式: quiet | cool | optimized | ultra
     Thermal {
         mode: String,
@@ -103,7 +105,9 @@ pub fn run_cli(cmd: Commands, as_json: bool, ctrl: &HardwareController) -> Resul
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&st).unwrap());
             } else {
-                println!("=== D-Helper · Dell Inspiron 16 Plus 7620 ===");
+                let id = ctrl.system_identity();
+                let prof = ctrl.model_profile();
+                println!("=== D-Helper v{} · {} (SKU={} / Profile={}) ===", env!("CARGO_PKG_VERSION"), id.model, id.baseboard_sku, prof.id);
                 println!(
                     "散热模式   : {} (0x{:02X} / 支持=0x{:02X}) | Win滑块={}",
                     st.thermal_zh, st.thermal_mask, st.supported_mask, st.power_overlay
@@ -171,6 +175,10 @@ pub fn run_cli(cmd: Commands, as_json: bool, ctrl: &HardwareController) -> Resul
                     }
                 );
             }
+        }
+        Commands::Probe => {
+            let report = ctrl.build_probe_report();
+            println!("{}", serde_json::to_string_pretty(&report).unwrap());
         }
         Commands::Thermal { mode, with_profile } => {
             let m = ThermalMode::from_str(&mode).ok_or_else(|| format!("无效模式: {mode}"))?;

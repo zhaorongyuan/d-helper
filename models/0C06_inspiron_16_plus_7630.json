@@ -1,0 +1,30 @@
+{
+  "id": "inspiron_16_plus_7630",
+  "display_name": "Inspiron 16 Plus 7630",
+  "match_skus": ["0C06"],
+  "match_models": ["Inspiron 16 Plus 7630", "Inspiron 7630"],
+  "verified": false,
+  "thermal": {
+    "protocol": "bfn_17_19",
+    "fnt_hotkey_supported": true,
+    "g_mode_supported": false
+  },
+  "motion_sensor": {
+    "hardware_ids": ["HID\\VID_8087&PID_0AC2"],
+    "friendly_names": ["HID Sensor Collection V2"],
+    "lap_throttle_quirk": true
+  },
+  "cpu_sweetspot_dc": {
+    "enabled": true,
+    "label_zh": "RPL-H 拔电甜点档 (DC)",
+    "label_en": "RPL-H DC Sweetspot",
+    "turbo_boost": 2,
+    "e_max_mhz": 3400,
+    "p_max_mhz": 3200,
+    "epp": 50,
+    "sched_policy": 4,
+    "p_core_max_pct": 100
+  },
+  "nvram_offsets": null,
+  "notes": "Community template for Dell Inspiron 16 Plus 7630 (Intel 13th Gen RPL-H, RTX 4050/4060/iGPU)."
+}

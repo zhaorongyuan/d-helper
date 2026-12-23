@@ -1,9 +1,10 @@
-# D-Helper 开发与真机测试全过程报告 (`Dell Inspiron 16 Plus 7620`)
+# D-Helper 开发与真机测试全过程报告
 
-> **测试日期**：2026-12-23（含低耦合高内聚 5 层架构重构回归）  
-> **成品体积**：`d-helper.exe` **892,928 bytes (~872 KB)**（单文件绿色版，0 警告编译，7/7 单元测试通过，对比 Dell Optimizer `779 MB` 缩小近 **890 倍**）  
+> **最新基线版本**：**`v0.1.0`**（Dell 全系通用轻量控制中心，通用内核 + `models/*.json` 声明式机型配置，上一基线 `v0.001` 为 7620 专用版）  
+> **测试日期**：2026-12-23  
+> **成品体积**：`d-helper.exe` **`1,093,632 bytes (~1.04 MB)`**（单文件绿色版，0 警告编译，**16/16 单元测试通过**，对比 Dell Optimizer `779 MB` 缩小约 **750 倍**）  
 > **开发环境**：本机 Windows (`rustc 1.100.1`, `stable-x86_64-pc-windows-gnu`)  
-> **测试目标机**：`mydell`（`192.168.124.101`, Dell Inspiron 16 Plus 7620 / BIOS `1.39.0` / `i7-12700H` + `RTX 3060` / `2560×1600 @ 165Hz`）
+> **实测验证机型**：`mydell`（`192.168.124.101`, Dell Inspiron 16 Plus 7620 / SKU `0B71` / BIOS `1.39.0` / `i7-12700H` + `RTX 3060` / `2560×1600 @ 165Hz`）
 
 ---
 
@@ -71,16 +72,39 @@
 
 ---
 
-## 三、归档与使用速查
+## 四、`v0.1.0` Dell 全系通用架构重构与开源发版实测
 
-- **远端归档目录**：`D:\mydell_tuning_log_20261222\d-helper\`（含 `d-helper.exe`、`DESIGN.md`、`TEST_LOG.md` 及同目录生成的 `config.json`）
-- **本地源码工程**：`c:\Users\Administrator\Desktop\workspace\009_Ai_worksapce\d-helper\`
+- **通用化架构升级（零 Rust 代码即可 PR 扩展新机型）**：
+  1. **通用内核与机型数据解耦**：通过 `build.rs` 在编译期自动嵌入 `models/*.json`（首批内置 `generic_dell.json`、`0B71_inspiron_16_plus_7620.json`、`0B19_xps_15_9520.json`、`0C06_inspiron_16_plus_7630.json`、`0B4F_g15_5520.json`），并支持运行期同目录 `./models/*.json` 热覆盖，方便社区零编译调试新机型。
+  2. **动态硬件能力自适应 (`DeviceCapabilities`)**：
+     - 机型身份自动探测（`Win32_ComputerSystem.SystemSKUNumber` 优先读 Dell 4 位 SKU 如 `0B71`，回退 `Win32_BaseBoard.Product`）；
+     - 显卡自适应（自动识别 NVIDIA `VEN_10DE` / AMD `VEN_1002` 独显简称如 `RTX 3050` / `RTX 3060` / `RTX 4060`；纯核显机型自动隐藏显卡控制卡片并显示 `iGPU Only`）；
+     - 屏幕刷新率自适应（动态计算低/高两档刷新率；60Hz 单刷新率面板自动隐藏刷新率切换按钮）；
+     - 风扇数量、重力传感器与 NVRAM 偏移自适应（未在机型配置中验证 NVRAM 偏移的机型自动安全跳过，严禁越界盲读）。
+  3. **社区贡献一键探测**：新增 `d-helper probe`（CLI）与 `GET /api/probe`（HTTP），输出脱敏硬件指纹（无序列号/隐私信息）供 GitHub PR 直接引用。
+  4. **体验与开源工程完善**：支持深色/浅色/跟随系统主题、中英双语、恢复软件默认配置 (`config reset`)、卸载前一键还原改动前初始基线 (`baseline.json`)、智能记忆 `Fn+T` 切换、可视化 AC/DC 电源自动化页签（含断电自定义切低刷/静音/省电档），以及完整开源文档 (`README.md` / `CONTRIBUTING.md` / `DESIGN.md` / `LICENSE`)。
+- **单元测试（`cargo test`）**：**`16 passed, 0 failed`**（耗时 `0.00s`，0 Warning），覆盖全部内置 `models/*.json` 解析、SKU/型号/通用兜底匹配、RTX 3050/3060/4060/AMD/纯核显简称提取、60/120/165Hz 屏幕能力推导、纯核显卡片隐藏、高危 BIOS 拦截、基线还原、智能 `Fn+T` 与 HTTP API。
+- **`mydell` 实机全量校验结果 (`v0.1.0`, `1,093,632 bytes`)**：
+  - `d-helper probe` / `GET /api/probe` 实测返回：
+    - `identity`: `Dell Inc.` / `Inspiron 16 Plus 7620` / `baseboard_sku: "0B71"` / `bios_version: "1.39.0"`
+    - `matched_profile_id`: `"inspiron_16_plus_7620"`，`match_method`: **`"sku"`**，`profile_verified`: **`true`**
+    - `dgpu_present`: `true` (`RTX 3060`)，`display`: `2560×1600 @ 165Hz` (`60Hz / 165Hz` 双档)，`motion_sensor_present`: `true`，`fan_count`: `2`，`temp_sensor_count`: `7`，`bios_attr_count`: `102`，`nvram_offsets_configured`: `true`
+  - **GUI 视觉与资源实测**：Session 1 交互桌面实拍截图验收通过（动态抬头 `Inspiron 16 Plus 7620`、`RTX 3060: D3(0W)`、`60 Hz / 165 Hz`、无任何文字重叠或裁切）；面板展开私有内存 **`20.39 ~ 22.34 MB`**，持续运行全程 **RTX 3060 保持 `D3(0W)` (`is_awake=false`, `apps=0`)**。
+
+---
+
+## 五、归档与使用速查
+
+- **远端归档目录**：`D:\mydell_tuning_log_20261222\d-helper\`（含 `d-helper.exe`、`README.md`、`CONTRIBUTING.md`、`DESIGN.md`、`TEST_LOG.md`、`LICENSE` 及运行期生成的 `config.json` / `baseline.json`）
+- **本地开源仓库**：`c:\Users\Administrator\Desktop\workspace\009_Ai_worksapce\d-helper\`（Git 基线标签：`v0.001` → **`v0.1.0`**）
 - **常用命令**：
   - 双击 `d-helper.exe`（或 `d-helper.exe gui --show`）：启动托盘 + G-Helper 风格紧凑面板 + `Fn + T` 浮层 OSD + 本地 HTTP API (`127.0.0.1:17620`)
+  - `d-helper.exe probe` / `d-helper.exe probe --json`：探测本机硬件能力与机型配置匹配情况（开源 PR 专用）
   - `d-helper.exe status` / `d-helper.exe status --json`：查看全量状态
   - `d-helper.exe thermal quiet|cool|optimized|ultra`：切换散热 4 档
   - `d-helper.exe charge custom --start 50 --stop 70` / `charge full`：护电 ↔ 出差满充
   - `d-helper.exe refresh 60|165` / `brightness 35`：切刷新率与亮度
   - `d-helper.exe gpu eco|standard|kill-apps`：显卡模式与释放独显
   - `d-helper.exe sensor disable|enable`：一键禁用/恢复重力传感器（根治游戏晃动掉 10W）
+  - `d-helper.exe config reset` / `d-helper.exe restore-baseline`：恢复软件默认配置 / 卸载前一键还原硬件初始状态
   - `d-helper.exe autostart install|remove`：开机免 UAC 静默自启

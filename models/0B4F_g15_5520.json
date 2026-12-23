@@ -1,0 +1,30 @@
+{
+  "id": "dell_g15_5520",
+  "display_name": "Dell G15 5520",
+  "match_skus": ["0B4F"],
+  "match_models": ["Dell G15 5520", "G15 5520"],
+  "verified": false,
+  "thermal": {
+    "protocol": "bfn_17_19",
+    "fnt_hotkey_supported": false,
+    "g_mode_supported": true
+  },
+  "motion_sensor": {
+    "hardware_ids": [],
+    "friendly_names": [],
+    "lap_throttle_quirk": false
+  },
+  "cpu_sweetspot_dc": {
+    "enabled": true,
+    "label_zh": "ADL-H 拔电甜点档 (DC)",
+    "label_en": "ADL-H DC Sweetspot",
+    "turbo_boost": 2,
+    "e_max_mhz": 3200,
+    "p_max_mhz": 3000,
+    "epp": 50,
+    "sched_policy": 4,
+    "p_core_max_pct": 100
+  },
+  "nvram_offsets": null,
+  "notes": "Community template for Dell G15 5520. Uses standard Dell BFn/DDV/BIOSAttributes with G-Mode flag reserved for future AWCC protocol extension."
+}

@@ -1,7 +1,8 @@
-# D-Helper (`d-helper.exe`) — Dell Inspiron 16 Plus 7620 (`0B71`) 原生控制中心设计方案 v2.0
+# D-Helper (`d-helper.exe`) — Dell 全系通用轻量原生控制中心架构设计 (`v0.1.0`)
 
-> **定位**：参考 [G-Helper](https://g-helper.com/zh/) 的极简设计哲学，使用 **纯 Rust + 微软原生 Win32 / COM / Direct2D 软件渲染** 打造的单文件绿色控制中心，全面替代 779 MB / +1.79 GB 内存的官方 Dell Optimizer / MyDell。  
-> **核心指标**：单个绿色 `.exe`（约 `1.5 ~ 3 MB`）、托盘常驻约 `5 ~ 10 MB`、隐藏面板 `0%` CPU、**零第三方内核驱动、零反作弊冲突、100% 不唤醒 RTX 3060 (`D3 0W`)**。
+> **定位**：参考 [seerge/g-helper](https://github.com/seerge/g-helper) 的极简设计哲学，使用 **纯 Rust + 微软原生 Win32 / COM / Direct2D 软件渲染** 打造的 Dell 全系通用单文件绿色控制中心，全面替代臃肿的官方 Dell Optimizer / MyDell。  
+> **核心架构原则**：**通用核心（运行时动态探测 85%） + 声明式机型配置（`models/*.json` + `build.rs` 自动嵌入 + 外部热覆盖 15%）**，社区为新 Dell 机型提交 PR 只需新增 1 个 JSON 文件，零改动核心代码。  
+> **核心指标**：单个绿色 `.exe`（约 `1 MB`）、托盘常驻约 `5 ~ 22 MB`、隐藏面板 `0%` CPU、**零第三方内核驱动、零反作弊冲突、100% 不唤醒独立显卡 (`D3 0W`)**。
 
 ---
 
@@ -50,38 +51,51 @@ domain  ←  hal  ←  service  ←  interfaces / ui  ←  main.rs
 
 ```text
 d-helper/
+├── build.rs                         # 编译期自动扫描 models/*.json 嵌入单文件 exe
 ├── Cargo.toml
+├── README.md / CONTRIBUTING.md / LICENSE
 ├── DESIGN.md                        # 本架构与设计方案
-├── TEST_LOG.md                      # 实机逐项测试与重构回归记录
+├── TEST_LOG.md                      # 实机逐项测试与演进回归记录
+├── models/                          # 👈 社区 PR 专属声明式机型配置区（零改核心代码）
+│   ├── generic_dell.json            # 通用安全兜底配置
+│   ├── 0B71_inspiron_16_plus_7620.json # 7620 实机验证版（覆盖 3060 / 3050 / 集显）
+│   ├── 0B19_xps_15_9520.json        # XPS 15 9520 社区模板
+│   ├── 0C06_inspiron_16_plus_7630.json # 7630 社区模板
+│   └── 0B4F_g15_5520.json           # G15 5520 社区模板
 └── src/
     ├── main.rs                      # 极薄入口（37 行）：CLI 解析 → 构造 HardwareController → 分流 CLI / GUI
     ├── domain/                      # Layer 1：纯领域模型（零 Windows API 依赖，可独立单测）
     │   ├── mod.rs
+    │   ├── model_profile.rs         # ModelProfile 声明式配置 + SKU/Model/Generic 匹配 + 外部热加载
+    │   ├── capabilities.rs          # SystemIdentity / DeviceCapabilities / ProbeReport（动态驱动 UI 自适应）
+    │   ├── baseline.rs              # 首次运行基线快照模型（baseline.json 卸载前一键还原）
+    │   ├── i18n.rs                  # 零依赖中英双语词典与系统语言探测
     │   ├── types.rs                 # ThermalMode、高危 BIOS 判定表、全部状态/传感器/NVRAM DTO
     │   └── config.rs                # AppConfig 持久化（config.json 全量可自定义配置）
-    ├── hal/                         # Layer 2：硬件抽象层（仅依赖 domain + windows）
+    ├── hal/                         # Layer 2：通用硬件抽象层（仅依赖 domain + windows）
     │   ├── mod.rs
+    │   ├── probe.rs                 # Win32_ComputerSystem / BaseBoard SKU / BIOS 身份探测器
     │   ├── wmi_client.rs            # 通用 COM/WMI 封装（ComGuard、安全属性读写、SAFEARRAY 封装）
-    │   ├── dell_wmi.rs              # Dell 专用协议（BFn 32KB、DDV 风扇/温度、BIOSAttr、Brightness、Battery、BIOSEvent）
-    │   ├── nvram.rs                 # 只读 UEFI NVRAM 隐藏参数快照（TCC 温度墙、ReBAR、CFG Lock、S0ix）
-    │   ├── power.rs                 # powrprof.dll（Overlay 滑块、P4/P0、SUB_PROCESSOR 调校、计划任务免 UAC 自启）
-    │   ├── display.rs               # 屏幕刷新率 60/165Hz（ChangeDisplaySettingsExW）、一键熄屏
-    │   └── device.rs                # SetupAPI/CfgMgr32（RTX 3060 Eco/Standard、重力传感器、独显进程、服务巡检）
-    ├── service/                     # Layer 3：核心业务服务层（唯一状态与写操作真源）
+    │   ├── dell_wmi.rs              # Dell 专用协议（BFn 32KB、DDV、BIOSAttr 批量查、持久化 BrightnessSession、BIOSEvent）
+    │   ├── nvram.rs                 # 按 ModelProfile.nvram_offsets 驱动的只读 UEFI NVRAM 快照（未知机型安全跳过）
+    │   ├── power.rs                 # powrprof.dll（Overlay、Profile 甜点档/P0、电池安全 XML 免 UAC 自启）
+    │   ├── display.rs               # 屏幕刷新率自适应切换（ChangeDisplaySettingsExW）、一键熄屏
+    │   └── device.rs                # 通用独立显卡探测（NVIDIA/AMD Display 类）、Profile 驱动重力传感器、独显进程、服务巡检
+    ├── service/                     # Layer 3：通用业务服务层（唯一状态与写操作真源）
     │   ├── mod.rs
-    │   ├── controller.rs            # HardwareController（统一编排硬件读写、无锁 SMM/自启缓存、高危拦截与配置落盘）
-    │   ├── automation.rs            # AutomationEngine（AC/DC 电源切换自动联动引擎，与 GUI 完全解耦）
-    │   └── worker.rs                # UiWorker 三线程异步引擎（防抖合并持久化亮度线程 + 异步命令线程 + 门控遥测线程）
+    │   ├── controller.rs            # HardwareController（硬件读写、基线抓拍/还原、智能 Fn+T 记忆、probe 诊断包）
+    │   ├── automation.rs            # AutomationEngine（AC/DC 电源切换自动联动引擎）
+    │   └── worker.rs                # UiWorker 三线程异步引擎（防抖合并持久化亮度 + 异步命令 + 门控遥测）
     ├── interfaces/                  # Layer 4：外部接口层（仅依赖 domain + service）
     │   ├── mod.rs
-    │   ├── cli.rs                   # clap 全功能 CLI（16 个子命令 + --json，全部委托 HardwareController）
-    │   └── http_api.rs              # 零依赖本地 HTTP/1.1 JSON API（127.0.0.1:17620，全部委托 HardwareController）
-    └── ui/                          # Layer 5：纯软件渲染桌面界面层（绝不唤醒 RTX 3060）
-        ├── mod.rs                   # UiApp 窗口生命周期、Per-Monitor V2 DPI 适配、快捷键与事件分发
-        ├── render.rs                # Direct2D SOFTWARE + DirectWrite 矢量绘制原语与命中测试表
-        ├── views.rs                 # 无状态 4 页紧凑视图布局（主控 / CPU 调校 / 额外设置 / 高危 BIOS）
-        ├── tray.rs                  # 内存矢量托盘图标、动态提示与右键菜单动作映射
-        └── osd.rs                   # 原生透明分层浮层 OSD（Fn+T / 电源切换 / API 操作实时提示）
+    │   ├── cli.rs                   # clap 全功能 CLI（19 个子命令含 probe / config / baseline + --json）
+    │   └── http_api.rs              # 零依赖本地 HTTP/1.1 JSON API（127.0.0.1:17620，含 /api/probe / /api/baseline）
+    └── ui/                          # Layer 5：纯软件渲染全动态自适应桌面界面层（绝不唤醒独显）
+        ├── mod.rs                   # UiApp 窗口、Per-Monitor V2 DPI、单实例防多开、Esc、焦点保护窗、快捷键
+        ├── render.rs                # Direct2D SOFTWARE + DirectWrite、深浅双主题、Win11 DWM 圆角、RButton/Slider
+        ├── views.rs                 # 无状态 4+1 页全动态自适应视图（无独显/单刷/无传感器自动折叠）与内嵌确认浮层
+        ├── tray.rs                  # 内存矢量托盘图标、动态刷新率/双语右键菜单
+        └── osd.rs                   # 随主题联动的原生透明分层浮层 OSD
 ```
 
 ---

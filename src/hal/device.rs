@@ -1,3 +1,4 @@
+use crate::domain::model_profile::MotionSensorQuirk;
 use crate::domain::types::{GpuAppEntry, GpuStatus, SensorStatus, ServiceInfo};
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
@@ -8,7 +9,8 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     DIGCF_ALLCLASSES, DN_DISABLEABLE, DN_STARTED, SP_DEVINFO_DATA,
 };
 use windows::Win32::Devices::Properties::{
-    DEVPKEY_Device_FriendlyName, DEVPKEY_Device_PowerData, DEVPROPTYPE,
+    DEVPKEY_Device_Class, DEVPKEY_Device_DeviceDesc, DEVPKEY_Device_FriendlyName,
+    DEVPKEY_Device_PowerData, DEVPROPTYPE,
 };
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -22,7 +24,41 @@ use windows::Win32::System::Services::{
 };
 use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
 
-fn find_device_by_match(pred: impl Fn(&str, &str) -> bool) -> Option<(String, String, bool, i32)> {
+fn read_devprop_string(
+    hdev: windows::Win32::Devices::DeviceAndDriverInstallation::HDEVINFO,
+    data: &SP_DEVINFO_DATA,
+    key: &windows::Win32::Devices::Properties::DEVPROPKEY,
+) -> String {
+    let mut buf = [0u8; 512];
+    let mut prop_type = DEVPROPTYPE::default();
+    let mut req_sz = 0u32;
+    if unsafe {
+        SetupDiGetDevicePropertyW(
+            hdev,
+            data,
+            key,
+            &mut prop_type,
+            Some(&mut buf),
+            Some(&mut req_sz),
+            0,
+        )
+    }
+    .is_ok()
+    {
+        let u16s: Vec<u16> = buf[..(req_sz as usize).min(buf.len())]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|&v| v != 0)
+            .collect();
+        String::from_utf16_lossy(&u16s)
+    } else {
+        String::new()
+    }
+}
+
+fn find_device_by_match(
+    pred: impl Fn(&str, &str, &str) -> bool,
+) -> Option<(String, String, bool, i32)> {
     unsafe {
         let hdev = SetupDiGetClassDevsW(None, PCWSTR::null(), None, DIGCF_ALLCLASSES).ok()?;
         let mut idx = 0u32;
@@ -44,31 +80,17 @@ fn find_device_by_match(pred: impl Fn(&str, &str) -> bool) -> Option<(String, St
             let id_len = id_buf.iter().position(|&c| c == 0).unwrap_or(id_buf.len());
             let inst_id = String::from_utf16_lossy(&id_buf[..id_len]);
 
-            let mut name_buf = [0u8; 512];
-            let mut prop_type = DEVPROPTYPE::default();
-            let mut req_sz = 0u32;
-            let friendly = if SetupDiGetDevicePropertyW(
-                hdev,
-                &data,
-                &DEVPKEY_Device_FriendlyName,
-                &mut prop_type,
-                Some(&mut name_buf),
-                Some(&mut req_sz),
-                0,
-            )
-            .is_ok()
-            {
-                let u16s: Vec<u16> = name_buf[..(req_sz as usize).min(name_buf.len())]
-                    .chunks_exact(2)
-                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                    .take_while(|&v| v != 0)
-                    .collect();
-                String::from_utf16_lossy(&u16s)
-            } else {
-                String::new()
+            let friendly = {
+                let f = read_devprop_string(hdev, &data, &DEVPKEY_Device_FriendlyName);
+                if f.is_empty() {
+                    read_devprop_string(hdev, &data, &DEVPKEY_Device_DeviceDesc)
+                } else {
+                    f
+                }
             };
+            let dev_class = read_devprop_string(hdev, &data, &DEVPKEY_Device_Class);
 
-            if pred(&inst_id, &friendly) {
+            if pred(&inst_id, &friendly, &dev_class) {
                 let mut status = CM_DEVNODE_STATUS_FLAGS(0);
                 let mut problem = CM_PROB(0);
                 let enabled = CM_Get_DevNode_Status(&mut status, &mut problem, data.DevInst, 0)
@@ -76,6 +98,8 @@ fn find_device_by_match(pred: impl Fn(&str, &str) -> bool) -> Option<(String, St
                     && (status.0 & DN_STARTED.0) != 0;
 
                 let mut pwr_buf = [0u8; 128];
+                let mut prop_type = DEVPROPTYPE::default();
+                let mut req_sz = 0u32;
                 let mut pwr_code = -1i32;
                 if SetupDiGetDevicePropertyW(
                     hdev,
@@ -101,11 +125,27 @@ fn find_device_by_match(pred: impl Fn(&str, &str) -> bool) -> Option<(String, St
     }
 }
 
-pub fn get_nvidia_gpu_status() -> GpuStatus {
-    match find_device_by_match(|id, name| {
-        id.to_ascii_uppercase().contains("PCI\\VEN_10DE")
-            || name.to_ascii_uppercase().contains("NVIDIA")
-    }) {
+/// Detects any discrete GPU (NVIDIA RTX/GTX/Quadro via VEN_10DE Display class, or discrete AMD RX/Radeon Pro)
+pub fn get_discrete_gpu_status() -> GpuStatus {
+    let found = find_device_by_match(|id, name, class| {
+        if !class.eq_ignore_ascii_case("Display") {
+            return false;
+        }
+        let id_u = id.to_ascii_uppercase();
+        let name_u = name.to_ascii_uppercase();
+        if id_u.contains("PCI\\VEN_10DE") {
+            return true;
+        }
+        // Discrete AMD Radeon RX / Pro GPUs (skip integrated "Radeon(TM) Graphics" / "Radeon 780M")
+        if id_u.contains("PCI\\VEN_1002")
+            && (name_u.contains("RX ") || name_u.contains("RADEON PRO"))
+        {
+            return true;
+        }
+        false
+    });
+
+    match found {
         Some((inst_id, name, enabled, pwr_code)) => {
             let (power_state, is_awake) = if !enabled {
                 ("Disabled(Eco)".into(), false)
@@ -121,7 +161,7 @@ pub fn get_nvidia_gpu_status() -> GpuStatus {
             GpuStatus {
                 present: true,
                 name: if name.is_empty() {
-                    "NVIDIA GeForce RTX 3060 Laptop GPU".into()
+                    "Discrete GPU".into()
                 } else {
                     name
                 },
@@ -142,15 +182,35 @@ pub fn get_nvidia_gpu_status() -> GpuStatus {
     }
 }
 
-pub fn get_motion_sensor_status() -> SensorStatus {
-    match find_device_by_match(|id, name| {
-        id.to_ascii_uppercase().contains("HID\\VID_8087&PID_0AC2")
-            || name.eq_ignore_ascii_case("HID Sensor Collection V2")
+pub fn get_motion_sensor_status_for(quirk: &MotionSensorQuirk) -> SensorStatus {
+    if quirk.hardware_ids.is_empty() && quirk.friendly_names.is_empty() {
+        return SensorStatus {
+            present: false,
+            name: String::new(),
+            instance_id: String::new(),
+            enabled: false,
+        };
+    }
+    match find_device_by_match(|id, name, _class| {
+        let id_u = id.to_ascii_uppercase();
+        let match_id = quirk
+            .hardware_ids
+            .iter()
+            .any(|h| !h.is_empty() && id_u.contains(&h.to_ascii_uppercase()));
+        let match_name = quirk
+            .friendly_names
+            .iter()
+            .any(|n| !n.is_empty() && name.eq_ignore_ascii_case(n));
+        match_id || match_name
     }) {
         Some((inst_id, name, enabled, _)) => SensorStatus {
             present: true,
             name: if name.is_empty() {
-                "HID Sensor Collection V2".into()
+                quirk
+                    .friendly_names
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "Motion Sensor".into())
             } else {
                 name
             },
@@ -159,7 +219,11 @@ pub fn get_motion_sensor_status() -> SensorStatus {
         },
         None => SensorStatus {
             present: false,
-            name: "HID Sensor Collection V2".into(),
+            name: quirk
+                .friendly_names
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "Motion Sensor".into()),
             instance_id: String::new(),
             enabled: false,
         },
@@ -204,28 +268,31 @@ fn set_devnode_enabled(instance_id: &str, enable: bool) -> Result<(), String> {
 }
 
 pub fn set_gpu_eco_mode(eco: bool) -> Result<GpuStatus, String> {
-    let st = get_nvidia_gpu_status();
+    let st = get_discrete_gpu_status();
     if !st.present {
-        return Err("NVIDIA RTX 3060 device not found".into());
+        return Err("No discrete GPU found on this laptop".into());
     }
     set_devnode_enabled(&st.instance_id, !eco)?;
     std::thread::sleep(std::time::Duration::from_millis(600));
-    Ok(get_nvidia_gpu_status())
+    Ok(get_discrete_gpu_status())
 }
 
-pub fn set_motion_sensor_enabled(enable: bool) -> Result<SensorStatus, String> {
-    let st = get_motion_sensor_status();
+pub fn set_motion_sensor_enabled_for(
+    quirk: &MotionSensorQuirk,
+    enable: bool,
+) -> Result<SensorStatus, String> {
+    let st = get_motion_sensor_status_for(quirk);
     if !st.present {
-        return Err("HID Sensor Collection V2 not found".into());
+        return Err("Motion sensor not found on this laptop".into());
     }
     set_devnode_enabled(&st.instance_id, enable)?;
     std::thread::sleep(std::time::Duration::from_millis(300));
-    Ok(get_motion_sensor_status())
+    Ok(get_motion_sensor_status_for(quirk))
 }
 
-/// Only scans for GPU-using user apps when RTX 3060 is actually AWAKE (D0) so we never wake a sleeping GPU!
+/// Only scans for GPU-using user apps when discrete GPU is actually AWAKE (D0) so we never wake a sleeping GPU!
 pub fn list_gpu_apps() -> Vec<GpuAppEntry> {
-    let st = get_nvidia_gpu_status();
+    let st = get_discrete_gpu_status();
     if !st.is_awake {
         return Vec::new();
     }

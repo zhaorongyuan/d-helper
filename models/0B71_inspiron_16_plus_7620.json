@@ -1,0 +1,47 @@
+{
+  "id": "inspiron_16_plus_7620",
+  "display_name": "Inspiron 16 Plus 7620",
+  "match_skus": ["0B71", "0B72", "0V98G2"],
+  "match_models": ["Inspiron 16 Plus 7620", "Inspiron 7620", "Vostro 7620"],
+  "verified": true,
+  "thermal": {
+    "protocol": "bfn_17_19",
+    "fnt_hotkey_supported": true,
+    "g_mode_supported": false
+  },
+  "motion_sensor": {
+    "hardware_ids": ["HID\\VID_8087&PID_0AC2"],
+    "friendly_names": ["HID Sensor Collection V2"],
+    "lap_throttle_quirk": true
+  },
+  "cpu_sweetspot_dc": {
+    "enabled": true,
+    "label_zh": "P4 拔电甜点档 (DC)",
+    "label_en": "P4 DC Sweetspot",
+    "turbo_boost": 2,
+    "e_max_mhz": 3200,
+    "p_max_mhz": 3000,
+    "epp": 50,
+    "sched_policy": 4,
+    "p_core_max_pct": 100
+  },
+  "nvram_offsets": {
+    "bios_family": "0B71_ADL_H",
+    "cpu_setup_guid": "b08f97ff-e6e8-4193-a997-5e9e9b0adb32",
+    "cpu_setup_min_len": 898,
+    "tcc_offset": 127,
+    "cfg_lock": 67,
+    "oc_lock": 270,
+    "uv_protection": 897,
+    "acoustic_noise": 508,
+    "setup_guid": "ec87d643-eba4-4bb5-a1e5-3f3e36b20da9",
+    "setup_min_len": 1714,
+    "native_aspm": 18,
+    "s0ix": 28,
+    "intel_dtt": 1713,
+    "sa_setup_guid": "72c5e28c-7783-43a1-8767-fad73fccafa4",
+    "sa_setup_min_len": 1068,
+    "rebar": 1067
+  },
+  "notes": "Verified on Dell Inspiron 16 Plus 7620 (0B71, BIOS 1.39.0 / 1.41.0). Automatically adapts to RTX 3060, RTX 3050, and iGPU-only configurations."
+}

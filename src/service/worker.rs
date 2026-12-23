@@ -201,9 +201,9 @@ impl UiWorker {
                                 if st_now.is_awake {
                                     if en { "No user GPU apps found to stop".into() } else { "未发现可安全结束的用户级独显进程".into() }
                                 } else if en {
-                                    "RTX 3060 is already sleeping in D3 (0W)".into()
+                                    "Discrete GPU is already sleeping in D3 (0W)".into()
                                 } else {
-                                    "RTX 3060 当前已处于 D3 休眠 (0W)".into()
+                                    "独立显卡当前已处于 D3 休眠 (0W)".into()
                                 }
                             } else if en {
                                 format!("Stopped {} GPU app(s)", killed.len())

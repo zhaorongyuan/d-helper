@@ -67,6 +67,10 @@ pub fn handle_http_request(
             let st = ctrl.status_full();
             ("200 OK", serde_json::to_string_pretty(&st).unwrap_or_default())
         }
+        ("GET", "/api/probe") => {
+            let rep = ctrl.build_probe_report();
+            ("200 OK", serde_json::to_string_pretty(&rep).unwrap_or_default())
+        }
         ("GET", "/api/nvram") => {
             let nv = ctrl.read_nvram();
             ("200 OK", serde_json::to_string_pretty(&nv).unwrap_or_default())

@@ -4,7 +4,9 @@ pub mod tray;
 pub mod views;
 
 use crate::domain::baseline::HardwareBaseline;
+use crate::domain::capabilities::{DeviceCapabilities, SystemIdentity};
 use crate::domain::i18n::{thermal_name, Lang};
+use crate::domain::model_profile::ModelProfile;
 use crate::domain::types::{
     BiosAttrWithRisk, DellBiosEvent, FullStatusSnapshot, GpuStatus, SensorStatus, ServiceInfo,
     ThermalMode, UefiNvramInfo,
@@ -77,6 +79,9 @@ struct UiApp {
     ctrl: HardwareController,
     worker: UiWorker,
     stop_flag: Arc<AtomicBool>,
+    identity: SystemIdentity,
+    profile: ModelProfile,
+    caps: DeviceCapabilities,
     status: FullStatusSnapshot,
     baseline: Option<HardwareBaseline>,
     nvram: UefiNvramInfo,
@@ -127,17 +132,17 @@ fn initial_placeholder_status(ctrl: &HardwareController) -> FullStatusSnapshot {
         display: None,
         gpu: GpuStatus {
             present: true,
-            name: "NVIDIA GeForce RTX 3060 Laptop GPU".into(),
+            name: "Discrete GPU".into(),
             instance_id: String::new(),
             enabled: true,
             power_state: "...".into(),
             is_awake: false,
         },
         motion_sensor: SensorStatus {
-            present: true,
-            name: "HID Sensor Collection V2".into(),
+            present: false,
+            name: String::new(),
             instance_id: String::new(),
-            enabled: true,
+            enabled: false,
         },
         autostart: false,
     }
@@ -194,7 +199,7 @@ fn run_tray_gui_inner(ctrl: HardwareController, start_visible: bool) -> Result<(
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             cls,
-            w!("D-Helper · Dell 7620 Control Center"),
+            w!("D-Helper · Dell Control Center"),
             WS_POPUP,
             0,
             0,
@@ -211,7 +216,7 @@ fn run_tray_gui_inner(ctrl: HardwareController, start_visible: bool) -> Result<(
 
         let surface = RenderSurface::new_software(hwnd, PANEL_DIP_W as u32, PANEL_DIP_H as u32, is_dark)?;
         let hicon = tray::create_tray_icon();
-        tray::add_tray_icon(hwnd, hicon, WM_TRAY, "D-Helper · Dell 7620");
+        tray::add_tray_icon(hwnd, hicon, WM_TRAY, "D-Helper · Dell Control Center");
 
         if cfg_snap.hotkeys.enabled {
             let mods = HOT_KEY_MODIFIERS(MOD_CONTROL.0 | MOD_ALT.0 | MOD_NOREPEAT.0);
@@ -223,6 +228,9 @@ fn run_tray_gui_inner(ctrl: HardwareController, start_visible: bool) -> Result<(
 
         // Zero-block startup! Capture first-run baseline & telemetry off the UI thread.
         let status = initial_placeholder_status(&ctrl);
+        let identity = ctrl.system_identity();
+        let profile = ctrl.model_profile();
+        let caps = ctrl.derive_capabilities(&status);
         let baseline = ctrl.load_baseline();
         let nvram = ctrl.read_nvram();
         let hwnd_raw = hwnd.0 as isize;
@@ -283,6 +291,9 @@ fn run_tray_gui_inner(ctrl: HardwareController, start_visible: bool) -> Result<(
             ctrl,
             worker,
             stop_flag: stop_flag.clone(),
+            identity,
+            profile,
+            caps,
             status,
             baseline,
             nvram,
@@ -421,6 +432,7 @@ impl UiApp {
                         }
                     }
                     self.status = st;
+                    self.caps = self.ctrl.derive_capabilities(&self.status);
                     self.sync_theme();
                     self.sync_tray_tip();
                     need_repaint = true;
@@ -485,10 +497,12 @@ impl UiApp {
         let mode_lbl = ThermalMode::from_str(&self.status.thermal_mode)
             .map(|m| thermal_name(self.lang(), m))
             .unwrap_or(&self.status.thermal_mode);
-        let tip = format!(
-            "D-Helper · {} | {} | {}",
-            mode_lbl, fan_txt, self.status.gpu.power_state
-        );
+        let gpu_part = if self.caps.has_dgpu {
+            format!(" | {}: {}", self.caps.dgpu_short_name, self.status.gpu.power_state)
+        } else {
+            String::new()
+        };
+        let tip = format!("D-Helper · {} | {}{}", mode_lbl, fan_txt, gpu_part);
         unsafe {
             tray::update_tray_tooltip(self.hwnd, self.hicon, &tip);
         }
@@ -678,33 +692,42 @@ impl UiApp {
                 };
             }
             "gpu_kill" => self.worker.send(WorkerCmd::KillGpuApps),
-            "hz_60" => {
+            "hz_low" => {
+                let target = self.caps.refresh_low_hz;
                 if let Some(d) = self.status.display.as_mut() {
-                    d.refresh_hz = 60;
+                    d.refresh_hz = target;
                 }
-                self.worker.send(WorkerCmd::SetRefresh(60));
+                self.worker.send(WorkerCmd::SetRefresh(target));
             }
-            "hz_165" => {
+            "hz_high" => {
+                let target = self.caps.refresh_high_hz;
                 if let Some(d) = self.status.display.as_mut() {
-                    d.refresh_hz = 165;
+                    d.refresh_hz = target;
                 }
-                self.worker.send(WorkerCmd::SetRefresh(165));
+                self.worker.send(WorkerCmd::SetRefresh(target));
             }
             "hz_auto" => {
+                let low = self.caps.refresh_low_hz;
+                let high = self.caps.refresh_high_hz;
                 let enabled = self.ctrl.update_config(|c| {
                     c.ui.refresh_auto = !c.ui.refresh_auto;
                     c.ac_auto.set_refresh = c.ui.refresh_auto;
+                    c.ac_auto.refresh_hz = high;
                     c.dc_auto.set_refresh = c.ui.refresh_auto;
+                    c.dc_auto.refresh_hz = low;
                     c.ui.refresh_auto
                 });
                 self.toast_msg = if enabled {
-                    if en { "Auto Refresh ON (AC 165Hz / DC 60Hz)" } else { "已开启自动刷新率 (插电165 / 拔电60)" }
+                    if en {
+                        format!("Auto Refresh ON (AC {high}Hz / DC {low}Hz)")
+                    } else {
+                        format!("已开启自动刷新率 (插电 {high}Hz / 拔电 {low}Hz)")
+                    }
                 } else if en {
-                    "Auto Refresh OFF"
+                    "Auto Refresh OFF".into()
                 } else {
-                    "已关闭自动刷新率"
-                }
-                .into();
+                    "已关闭自动刷新率".into()
+                };
             }
             "btn_screen_off" => {
                 self.hide_panel(false);
@@ -839,21 +862,38 @@ impl UiApp {
                 });
             }
             "auto_cycle_refresh" => {
+                if !self.caps.has_multi_refresh {
+                    return;
+                }
+                let mut rates: Vec<u32> = self
+                    .status
+                    .display
+                    .as_ref()
+                    .map(|d| d.supported_rates.iter().copied().filter(|&r| r >= 60).collect())
+                    .unwrap_or_else(|| vec![self.caps.refresh_low_hz, self.caps.refresh_high_hz]);
+                if rates.is_empty() {
+                    rates = vec![self.caps.refresh_low_hz, self.caps.refresh_high_hz];
+                }
                 self.ctrl.update_config(|c| {
                     let r = if edit_ac { &mut c.ac_auto } else { &mut c.dc_auto };
                     if !r.set_refresh {
                         r.set_refresh = true;
-                        r.refresh_hz = 60;
-                    } else {
-                        match r.refresh_hz {
-                            60 => r.refresh_hz = 120,
-                            120 => r.refresh_hz = 165,
-                            _ => r.set_refresh = false,
+                        r.refresh_hz = rates[0];
+                    } else if let Some(pos) = rates.iter().position(|&x| x == r.refresh_hz) {
+                        if pos + 1 < rates.len() {
+                            r.refresh_hz = rates[pos + 1];
+                        } else {
+                            r.set_refresh = false;
                         }
+                    } else {
+                        r.refresh_hz = rates[0];
                     }
                 });
             }
             "auto_cycle_gpu" => {
+                if !self.caps.has_dgpu {
+                    return;
+                }
                 self.ctrl.update_config(|c| {
                     let r = if edit_ac { &mut c.ac_auto } else { &mut c.dc_auto };
                     if !r.set_gpu_mode {
@@ -999,8 +1039,8 @@ impl UiApp {
             TrayAction::ThermalCool => self.handle_click("th_cool"),
             TrayAction::ThermalOptimized => self.handle_click("th_optimized"),
             TrayAction::ThermalUltra => self.handle_click("th_ultra"),
-            TrayAction::Refresh60 => self.handle_click("hz_60"),
-            TrayAction::Refresh165 => self.handle_click("hz_165"),
+            TrayAction::RefreshLow => self.handle_click("hz_low"),
+            TrayAction::RefreshHigh => self.handle_click("hz_high"),
             TrayAction::Quit => unsafe { PostQuitMessage(0) },
         }
     }
@@ -1023,6 +1063,9 @@ impl UiApp {
             expert_scroll: self.expert_scroll,
             expert_loading: self.expert_loading,
             modal: self.modal,
+            identity: &self.identity,
+            profile: &self.profile,
+            caps: &self.caps,
             cfg: &cfg,
             status: &self.status,
             baseline: self.baseline.as_ref(),
@@ -1150,8 +1193,10 @@ unsafe extern "system" fn main_wndproc(
                     a.handle_click(&format!("th_{}", cur.next_cycle().key()));
                 }
                 HK_TOGGLE_REFRESH => {
-                    let hz = a.status.display.as_ref().map(|d| d.refresh_hz).unwrap_or(60);
-                    a.handle_click(if hz >= 120 { "hz_60" } else { "hz_165" });
+                    if a.caps.has_multi_refresh {
+                        let hz = a.status.display.as_ref().map(|d| d.refresh_hz).unwrap_or(a.caps.refresh_low_hz);
+                        a.handle_click(if hz > a.caps.refresh_low_hz { "hz_low" } else { "hz_high" });
+                    }
                 }
                 HK_TOGGLE_FULL => {
                     a.handle_click(if a.status.charge_mode == "Custom" {
@@ -1169,7 +1214,22 @@ unsafe extern "system" fn main_wndproc(
             if ev == WM_LBUTTONUP {
                 with_app(|a| a.toggle_panel());
             } else if ev == WM_RBUTTONUP {
-                if let Some(action) = tray::show_tray_context_menu(hwnd) {
+                let mut menu_args = (false, 60u32, 165u32, true);
+                with_app(|a| {
+                    menu_args = (
+                        a.lang().is_en(),
+                        a.caps.refresh_low_hz,
+                        a.caps.refresh_high_hz,
+                        a.caps.has_multi_refresh,
+                    );
+                });
+                if let Some(action) = tray::show_tray_context_menu(
+                    hwnd,
+                    menu_args.0,
+                    menu_args.1,
+                    menu_args.2,
+                    menu_args.3,
+                ) {
                     with_app(|a| a.handle_tray_action(action));
                 }
             }

@@ -1,6 +1,8 @@
 use crate::domain::baseline::HardwareBaseline;
+use crate::domain::capabilities::{DeviceCapabilities, SystemIdentity};
 use crate::domain::config::AppConfig;
 use crate::domain::i18n::{thermal_full, thermal_name, tr, Lang};
+use crate::domain::model_profile::ModelProfile;
 use crate::domain::types::{
     BiosAttrWithRisk, FullStatusSnapshot, ServiceInfo, ThermalMode, UefiNvramInfo,
 };
@@ -27,10 +29,13 @@ pub struct ViewSnapshot<'a> {
     pub lang: Lang,
     pub tab: Tab,
     pub tuning_mode: ThermalMode,
-    pub auto_edit_ac: bool, // false = DC (Battery), true = AC (Plugged In)
+    pub auto_edit_ac: bool,
     pub expert_scroll: usize,
     pub expert_loading: bool,
     pub modal: ModalKind,
+    pub identity: &'a SystemIdentity,
+    pub profile: &'a ModelProfile,
+    pub caps: &'a DeviceCapabilities,
     pub cfg: &'a AppConfig,
     pub status: &'a FullStatusSnapshot,
     pub baseline: Option<&'a HardwareBaseline>,
@@ -46,14 +51,24 @@ pub struct ViewSnapshot<'a> {
 pub unsafe fn paint_panel(sf: &mut RenderSurface, v: &ViewSnapshot<'_>, lw: f32, lh: f32) {
     let t = sf.theme;
     let l = v.lang;
+    let en = l.is_en();
 
-    // Header: Title + Live Hardware Telemetry
-    sf.draw_text(&sf.f_title, "D-Helper", rect(16.0, 10.0, 130.0, 32.0), t.text_main);
-    sf.draw_text(&sf.f_small, "Dell 7620", rect(96.0, 12.0, 175.0, 32.0), t.text_muted);
+    // Header: Dynamic Laptop Model + Dynamic Fan Count & Max Temp
+    sf.draw_text(&sf.f_title, "D-Helper", rect(16.0, 10.0, 102.0, 32.0), t.text_main);
+    sf.draw_text(
+        &sf.f_small,
+        &v.caps.header_model,
+        rect(96.0, 12.0, 232.0, 32.0),
+        t.text_muted,
+    );
 
-    let fan0 = v.status.fans.first().map(|f| f.rpm).unwrap_or(0);
-    let fan2 = v.status.fans.get(1).map(|f| f.rpm).unwrap_or(0);
     let max_t = v.status.temps.iter().map(|x| x.temp_c).max().unwrap_or(0);
+    let fan_str = if v.status.fans.is_empty() {
+        "0 RPM".to_string()
+    } else {
+        let rpms: Vec<String> = v.status.fans.iter().map(|f| f.rpm.to_string()).collect();
+        format!("{} RPM", rpms.join(" / "))
+    };
     let temp_col = if max_t >= 75 {
         t.accent_turbo
     } else if max_t >= 58 {
@@ -63,12 +78,12 @@ pub unsafe fn paint_panel(sf: &mut RenderSurface, v: &ViewSnapshot<'_>, lw: f32,
     };
     sf.draw_text(
         &sf.f_small_r,
-        &format!("🌡 {max_t}°C  ·  🌀 {fan0} / {fan2} RPM"),
-        rect(168.0, 10.0, lw - 16.0, 32.0),
+        &format!("🌡 {max_t}°C · 🌀 {fan_str}"),
+        rect(224.0, 10.0, lw - 16.0, 32.0),
         temp_col,
     );
 
-    // Sub-header Telemetry Pill Row (Battery + RTX 3060)
+    // Sub-header Telemetry Pill Row (Battery + Dynamic dGPU or iGPU Only)
     let batt_str = match &v.status.battery {
         Some(b) => {
             let w = if b.discharging {
@@ -83,17 +98,27 @@ pub unsafe fn paint_panel(sf: &mut RenderSurface, v: &ViewSnapshot<'_>, lw: f32,
         None => tr(l, "batt_na").into(),
     };
     sf.draw_text(&sf.f_small, &batt_str, rect(16.0, 33.0, 248.0, 50.0), t.text_muted);
-    let gpu_col = if v.status.gpu.is_awake {
-        t.accent_turbo
+
+    if v.caps.has_dgpu {
+        let gpu_col = if v.status.gpu.is_awake {
+            t.accent_turbo
+        } else {
+            t.accent_eco
+        };
+        sf.draw_text(
+            &sf.f_small_r,
+            &format!("{}: {}", v.caps.dgpu_short_name, v.status.gpu.power_state),
+            rect(220.0, 33.0, lw - 16.0, 50.0),
+            gpu_col,
+        );
     } else {
-        t.accent_eco
-    };
-    sf.draw_text(
-        &sf.f_small_r,
-        &format!("RTX 3060: {}", v.status.gpu.power_state),
-        rect(220.0, 33.0, lw - 16.0, 50.0),
-        gpu_col,
-    );
+        sf.draw_text(
+            &sf.f_small_r,
+            if en { "iGPU Only" } else { "纯核显配置" },
+            rect(220.0, 33.0, lw - 16.0, 50.0),
+            t.accent_eco,
+        );
+    }
 
     // Top 4-Tab Navigation Bar: Home | Tuning | Auto | Settings
     let ty = 56.0;
@@ -180,7 +205,7 @@ unsafe fn paint_main_tab(sf: &mut RenderSurface, v: &ViewSnapshot<'_>, lw: f32) 
     let cur_th = v.status.thermal_mode.as_str();
     let gw = (lw - 52.0 - 12.0) / 3.0;
 
-    // 1. Thermal 4 Modes
+    // 1. Dynamic Thermal Modes (only renders modes supported by motherboard mask!)
     let mut y = 94.0;
     sf.draw_card(rect(16.0, y, lw - 16.0, y + 72.0));
     sf.draw_text(&sf.f_sec, tr(l, "sec_thermal"), rect(26.0, y + 6.0, 210.0, y + 25.0), t.text_main);
@@ -190,16 +215,25 @@ unsafe fn paint_main_tab(sf: &mut RenderSurface, v: &ViewSnapshot<'_>, lw: f32) 
         rect(200.0, y + 6.0, lw - 26.0, y + 25.0),
         t.text_muted,
     );
-    let bw = (lw - 52.0 - 18.0) / 4.0;
-    for (i, (id, m, accent)) in [
+    let all_modes = [
         ("th_quiet", ThermalMode::Quiet, t.accent_eco),
         ("th_cool", ThermalMode::Cool, t.accent_std),
         ("th_optimized", ThermalMode::Optimized, t.accent_std),
         ("th_ultra", ThermalMode::Ultra, t.accent_turbo),
-    ]
-    .iter()
-    .enumerate()
-    {
+    ];
+    let supported: Vec<_> = all_modes
+        .iter()
+        .copied()
+        .filter(|(_, m, _)| (v.caps.thermal_supported_mask & m.to_mask()) != 0)
+        .collect();
+    let modes_to_draw = if supported.is_empty() {
+        all_modes.to_vec()
+    } else {
+        supported
+    };
+    let n = modes_to_draw.len() as f32;
+    let bw = (lw - 52.0 - 6.0 * (n - 1.0)) / n;
+    for (i, (id, m, accent)) in modes_to_draw.iter().enumerate() {
         let x = 26.0 + i as f32 * (bw + 6.0);
         sf.draw_rbutton(
             id,
@@ -211,28 +245,36 @@ unsafe fn paint_main_tab(sf: &mut RenderSurface, v: &ViewSnapshot<'_>, lw: f32) 
             v.pressed_id,
         );
     }
-
-    // 2. GPU Modes
     y += 80.0;
-    sf.draw_card(rect(16.0, y, lw - 16.0, y + 72.0));
-    sf.draw_text(&sf.f_sec, tr(l, "sec_gpu"), rect(26.0, y + 6.0, 230.0, y + 25.0), t.text_main);
-    sf.draw_rbutton(
-        "gpu_kill",
-        tr(l, "gpu_kill"),
-        rect(lw - 122.0, y + 5.0, lw - 26.0, y + 26.0),
-        v.status.gpu.is_awake,
-        t.accent_turbo,
-        v.hover_id,
-        v.pressed_id,
-    );
-    let gpref = v.cfg.ui.gpu_mode_pref.as_str();
-    sf.draw_rbutton("gpu_eco", tr(l, "gpu_eco"), rect(26.0, y + 31.0, 26.0 + gw, y + 62.0), !v.status.gpu.enabled, t.accent_eco, v.hover_id, v.pressed_id);
-    sf.draw_rbutton("gpu_std", tr(l, "gpu_std"), rect(26.0 + gw + 6.0, y + 31.0, 26.0 + gw * 2.0 + 6.0, y + 62.0), v.status.gpu.enabled && gpref != "optimized", t.accent_std, v.hover_id, v.pressed_id);
-    sf.draw_rbutton("gpu_opt", tr(l, "gpu_opt"), rect(26.0 + (gw + 6.0) * 2.0, y + 31.0, lw - 26.0, y + 62.0), gpref == "optimized", t.accent_custom, v.hover_id, v.pressed_id);
 
-    // 3. Screen Refresh & Brightness
-    y += 80.0;
-    sf.draw_card(rect(16.0, y, lw - 16.0, y + 92.0));
+    // 2. Discrete GPU Card — AUTOMATICALLY HIDDEN on iGPU-only laptops (e.g. 7620 iGPU / XPS 13 / Latitude)!
+    if v.caps.has_dgpu {
+        sf.draw_card(rect(16.0, y, lw - 16.0, y + 72.0));
+        sf.draw_text(
+            &sf.f_sec,
+            &format!("{} ({})", tr(l, "sec_gpu"), v.caps.dgpu_short_name),
+            rect(26.0, y + 6.0, 240.0, y + 25.0),
+            t.text_main,
+        );
+        sf.draw_rbutton(
+            "gpu_kill",
+            tr(l, "gpu_kill"),
+            rect(lw - 122.0, y + 5.0, lw - 26.0, y + 26.0),
+            v.status.gpu.is_awake,
+            t.accent_turbo,
+            v.hover_id,
+            v.pressed_id,
+        );
+        let gpref = v.cfg.ui.gpu_mode_pref.as_str();
+        sf.draw_rbutton("gpu_eco", tr(l, "gpu_eco"), rect(26.0, y + 31.0, 26.0 + gw, y + 62.0), !v.status.gpu.enabled, t.accent_eco, v.hover_id, v.pressed_id);
+        sf.draw_rbutton("gpu_std", tr(l, "gpu_std"), rect(26.0 + gw + 6.0, y + 31.0, 26.0 + gw * 2.0 + 6.0, y + 62.0), v.status.gpu.enabled && gpref != "optimized", t.accent_std, v.hover_id, v.pressed_id);
+        sf.draw_rbutton("gpu_opt", tr(l, "gpu_opt"), rect(26.0 + (gw + 6.0) * 2.0, y + 31.0, lw - 26.0, y + 62.0), gpref == "optimized", t.accent_custom, v.hover_id, v.pressed_id);
+        y += 80.0;
+    }
+
+    // 3. Laptop Screen — Dynamic low/high refresh buttons (auto-collapsed on 60Hz-only panels!)
+    let screen_h = if v.caps.has_multi_refresh { 92.0 } else { 58.0 };
+    sf.draw_card(rect(16.0, y, lw - 16.0, y + screen_h));
     let cur_hz = v.status.display.as_ref().map(|d| d.refresh_hz).unwrap_or(60);
     let res_txt = v
         .status
@@ -242,19 +284,27 @@ unsafe fn paint_main_tab(sf: &mut RenderSurface, v: &ViewSnapshot<'_>, lw: f32) 
         .unwrap_or_default();
     sf.draw_text(&sf.f_sec, tr(l, "sec_screen"), rect(26.0, y + 6.0, 150.0, y + 25.0), t.text_main);
     sf.draw_text(&sf.f_small_r, &res_txt, rect(160.0, y + 6.0, lw - 26.0, y + 25.0), t.text_muted);
-    sf.draw_rbutton("hz_60", "60 Hz", rect(26.0, y + 30.0, 26.0 + gw, y + 56.0), cur_hz == 60, t.accent_eco, v.hover_id, v.pressed_id);
-    sf.draw_rbutton("hz_165", "165 Hz", rect(26.0 + gw + 6.0, y + 30.0, 26.0 + gw * 2.0 + 6.0, y + 56.0), cur_hz >= 120, t.accent_std, v.hover_id, v.pressed_id);
-    sf.draw_rbutton("hz_auto", tr(l, "auto_switch"), rect(26.0 + (gw + 6.0) * 2.0, y + 30.0, lw - 26.0, y + 56.0), v.cfg.ui.refresh_auto, t.accent_custom, v.hover_id, v.pressed_id);
+
+    let br_y = if v.caps.has_multi_refresh {
+        let low_lbl = format!("{} Hz", v.caps.refresh_low_hz);
+        let high_lbl = format!("{} Hz", v.caps.refresh_high_hz);
+        sf.draw_rbutton("hz_low", &low_lbl, rect(26.0, y + 30.0, 26.0 + gw, y + 56.0), cur_hz <= v.caps.refresh_low_hz, t.accent_eco, v.hover_id, v.pressed_id);
+        sf.draw_rbutton("hz_high", &high_lbl, rect(26.0 + gw + 6.0, y + 30.0, 26.0 + gw * 2.0 + 6.0, y + 56.0), cur_hz >= v.caps.refresh_high_hz, t.accent_std, v.hover_id, v.pressed_id);
+        sf.draw_rbutton("hz_auto", tr(l, "auto_switch"), rect(26.0 + (gw + 6.0) * 2.0, y + 30.0, lw - 26.0, y + 56.0), v.cfg.ui.refresh_auto, t.accent_custom, v.hover_id, v.pressed_id);
+        y + 63.0
+    } else {
+        y + 30.0
+    };
     sf.draw_text(
         &sf.f_small,
         &format!("{}  {}%", tr(l, "brightness"), v.status.brightness),
-        rect(26.0, y + 63.0, 106.0, y + 84.0),
+        rect(26.0, br_y, 106.0, br_y + 21.0),
         t.text_main,
     );
-    sf.draw_slider("sl_brightness", rect(108.0, y + 63.0, lw - 26.0, y + 84.0), 5.0, 100.0, v.status.brightness as f32, t.accent_std, v.hover_id, v.dragging_slider);
+    sf.draw_slider("sl_brightness", rect(108.0, br_y, lw - 26.0, br_y + 21.0), 5.0, 100.0, v.status.brightness as f32, t.accent_std, v.hover_id, v.dragging_slider);
+    y += screen_h + 8.0;
 
     // 4. Battery Charge Limit
-    y += 100.0;
     sf.draw_card(rect(16.0, y, lw - 16.0, y + 114.0));
     sf.draw_text(&sf.f_sec, tr(l, "sec_battery"), rect(26.0, y + 6.0, 175.0, y + 25.0), t.text_main);
     sf.draw_text(
@@ -270,25 +320,32 @@ unsafe fn paint_main_tab(sf: &mut RenderSurface, v: &ViewSnapshot<'_>, lw: f32) 
     sf.draw_slider("sl_charge_start", rect(108.0, y + 63.0, lw - 26.0, y + 83.0), 50.0, 95.0, v.status.charge_start as f32, t.accent_eco, v.hover_id, v.dragging_slider);
     sf.draw_text(&sf.f_small, &format!("{}  {}%", tr(l, "stop_pct"), v.status.charge_stop), rect(26.0, y + 87.0, 106.0, y + 107.0), t.text_muted);
     sf.draw_slider("sl_charge_stop", rect(108.0, y + 87.0, lw - 26.0, y + 107.0), 55.0, 100.0, v.status.charge_stop as f32, t.accent_custom, v.hover_id, v.dragging_slider);
-
-    // 5. Keyboard Backlight & Motion Sensor
     y += 122.0;
+
+    // 5. Keyboard Backlight & Dynamic Motion Sensor Toggle (hides sensor toggle cleanly if laptop has no accelerometer!)
     sf.draw_card(rect(16.0, y, lw - 16.0, y + 76.0));
-    sf.draw_text(&sf.f_sec, tr(l, "sec_kbd_sensor"), rect(26.0, y + 6.0, lw - 26.0, y + 25.0), t.text_main);
     let k = v.status.kbd_backlight.as_str();
-    sf.draw_rbutton("kbd_off", tr(l, "kbd_off"), rect(26.0, y + 31.0, 74.0, y + 62.0), k == "Disabled", t.accent_std, v.hover_id, v.pressed_id);
-    sf.draw_rbutton("kbd_dim", tr(l, "kbd_dim"), rect(80.0, y + 31.0, 128.0, y + 62.0), k == "Dim", t.accent_std, v.hover_id, v.pressed_id);
-    sf.draw_rbutton("kbd_bright", tr(l, "kbd_bright"), rect(134.0, y + 31.0, 182.0, y + 62.0), k == "Bright", t.accent_std, v.hover_id, v.pressed_id);
-    let sens_off = !v.status.motion_sensor.enabled;
-    sf.draw_rbutton(
-        "btn_sensor_toggle",
-        if sens_off { tr(l, "sensor_safe") } else { tr(l, "sensor_warn") },
-        rect(192.0, y + 31.0, lw - 26.0, y + 62.0),
-        sens_off,
-        if sens_off { t.accent_eco } else { t.accent_custom },
-        v.hover_id,
-        v.pressed_id,
-    );
+    if v.caps.has_motion_sensor {
+        sf.draw_text(&sf.f_sec, tr(l, "sec_kbd_sensor"), rect(26.0, y + 6.0, lw - 26.0, y + 25.0), t.text_main);
+        sf.draw_rbutton("kbd_off", tr(l, "kbd_off"), rect(26.0, y + 31.0, 74.0, y + 62.0), k == "Disabled", t.accent_std, v.hover_id, v.pressed_id);
+        sf.draw_rbutton("kbd_dim", tr(l, "kbd_dim"), rect(80.0, y + 31.0, 128.0, y + 62.0), k == "Dim", t.accent_std, v.hover_id, v.pressed_id);
+        sf.draw_rbutton("kbd_bright", tr(l, "kbd_bright"), rect(134.0, y + 31.0, 182.0, y + 62.0), k == "Bright", t.accent_std, v.hover_id, v.pressed_id);
+        let sens_off = !v.status.motion_sensor.enabled;
+        sf.draw_rbutton(
+            "btn_sensor_toggle",
+            if sens_off { tr(l, "sensor_safe") } else { tr(l, "sensor_warn") },
+            rect(192.0, y + 31.0, lw - 26.0, y + 62.0),
+            sens_off,
+            if sens_off { t.accent_eco } else { t.accent_custom },
+            v.hover_id,
+            v.pressed_id,
+        );
+    } else {
+        sf.draw_text(&sf.f_sec, tr(l, "sec_kbd_only"), rect(26.0, y + 6.0, lw - 26.0, y + 25.0), t.text_main);
+        sf.draw_rbutton("kbd_off", tr(l, "kbd_off"), rect(26.0, y + 31.0, 26.0 + gw, y + 62.0), k == "Disabled", t.accent_std, v.hover_id, v.pressed_id);
+        sf.draw_rbutton("kbd_dim", tr(l, "kbd_dim"), rect(26.0 + gw + 6.0, y + 31.0, 26.0 + gw * 2.0 + 6.0, y + 62.0), k == "Dim", t.accent_std, v.hover_id, v.pressed_id);
+        sf.draw_rbutton("kbd_bright", tr(l, "kbd_bright"), rect(26.0 + (gw + 6.0) * 2.0, y + 31.0, lw - 26.0, y + 62.0), k == "Bright", t.accent_std, v.hover_id, v.pressed_id);
+    }
 }
 
 unsafe fn paint_tuning_tab(sf: &mut RenderSurface, v: &ViewSnapshot<'_>, lw: f32) {
@@ -386,7 +443,13 @@ unsafe fn paint_tuning_tab(sf: &mut RenderSurface, v: &ViewSnapshot<'_>, lw: f32
     y += 268.0;
     sf.draw_card(rect(16.0, y, lw - 16.0, y + 72.0));
     sf.draw_text(&sf.f_sec, tr(l, "tune_presets"), rect(26.0, y + 6.0, lw - 26.0, y + 25.0), t.text_main);
-    sf.draw_rbutton("tune_apply_p4", tr(l, "tune_p4"), rect(26.0, y + 32.0, 26.0 + hw, y + 60.0), false, t.accent_eco, v.hover_id, v.pressed_id);
+    let sweet_lbl = v
+        .profile
+        .cpu_sweetspot_dc
+        .as_ref()
+        .map(|s| if en { s.label_en.as_str() } else { s.label_zh.as_str() })
+        .unwrap_or_else(|| tr(l, "tune_p4"));
+    sf.draw_rbutton("tune_apply_p4", sweet_lbl, rect(26.0, y + 32.0, 26.0 + hw, y + 60.0), false, t.accent_eco, v.hover_id, v.pressed_id);
     sf.draw_rbutton("tune_apply_p0", tr(l, "tune_p0"), rect(34.0 + hw, y + 32.0, lw - 26.0, y + 60.0), false, t.accent_std, v.hover_id, v.pressed_id);
 }
 
@@ -398,38 +461,16 @@ unsafe fn paint_auto_tab(sf: &mut RenderSurface, v: &ViewSnapshot<'_>, lw: f32) 
     let keep = tr(l, "auto_keep");
     let hw = (lw - 32.0 - 8.0) / 2.0;
 
-    // Top Segmented Switch: DC (On Battery) | AC (Plugged In)
     let mut y = 94.0;
-    sf.draw_rbutton(
-        "auto_sel_dc",
-        tr(l, "auto_dc_tab"),
-        rect(16.0, y, 16.0 + hw, y + 30.0),
-        !v.auto_edit_ac,
-        t.accent_custom,
-        v.hover_id,
-        v.pressed_id,
-    );
-    sf.draw_rbutton(
-        "auto_sel_ac",
-        tr(l, "auto_ac_tab"),
-        rect(24.0 + hw, y, lw - 16.0, y + 30.0),
-        v.auto_edit_ac,
-        t.accent_eco,
-        v.hover_id,
-        v.pressed_id,
-    );
+    sf.draw_rbutton("auto_sel_dc", tr(l, "auto_dc_tab"), rect(16.0, y, 16.0 + hw, y + 30.0), !v.auto_edit_ac, t.accent_custom, v.hover_id, v.pressed_id);
+    sf.draw_rbutton("auto_sel_ac", tr(l, "auto_ac_tab"), rect(24.0 + hw, y, lw - 16.0, y + 30.0), v.auto_edit_ac, t.accent_eco, v.hover_id, v.pressed_id);
 
-    let rule = if v.auto_edit_ac {
-        &v.cfg.ac_auto
-    } else {
-        &v.cfg.dc_auto
-    };
+    let rule = if v.auto_edit_ac { &v.cfg.ac_auto } else { &v.cfg.dc_auto };
     let accent_ctx = if v.auto_edit_ac { t.accent_eco } else { t.accent_custom };
 
     y += 38.0;
     sf.draw_card(rect(16.0, y, lw - 16.0, y + 408.0));
 
-    // Clear 1-line explanation + Master Enable toggle
     sf.draw_text(
         &sf.f_small,
         if v.auto_edit_ac { tr(l, "auto_desc_ac") } else { tr(l, "auto_desc_dc") },
@@ -442,15 +483,7 @@ unsafe fn paint_auto_tab(sf: &mut RenderSurface, v: &ViewSnapshot<'_>, lw: f32) 
         (true, true) => tr(l, "auto_en_ac"),
         (true, false) => tr(l, "auto_dis_ac"),
     };
-    sf.draw_rbutton(
-        "auto_toggle_enabled",
-        en_lbl,
-        rect(26.0, y + 32.0, lw - 26.0, y + 60.0),
-        rule.enabled,
-        accent_ctx,
-        v.hover_id,
-        v.pressed_id,
-    );
+    sf.draw_rbutton("auto_toggle_enabled", en_lbl, rect(26.0, y + 32.0, lw - 26.0, y + 60.0), rule.enabled, accent_ctx, v.hover_id, v.pressed_id);
 
     let row_btn_l = 166.0;
     let row_btn_r = lw - 26.0;
@@ -470,17 +503,21 @@ unsafe fn paint_auto_tab(sf: &mut RenderSurface, v: &ViewSnapshot<'_>, lw: f32) 
     // Row 2: Display Refresh Rate
     ry += 38.0;
     sf.draw_text(&sf.f_sec, if en { "Refresh Rate" } else { "屏幕刷新率" }, rect(26.0, ry, 160.0, ry + 30.0), t.text_main);
-    let hz_lbl = if !rule.set_refresh {
+    let hz_lbl = if !v.caps.has_multi_refresh {
+        if en { "Single Rate" } else { "仅单刷新率" }.to_string()
+    } else if !rule.set_refresh {
         keep.to_string()
     } else {
         format!("{} Hz", rule.refresh_hz)
     };
-    sf.draw_rbutton("auto_cycle_refresh", &hz_lbl, rect(row_btn_l, ry, row_btn_r, ry + 30.0), rule.set_refresh, t.accent_std, v.hover_id, v.pressed_id);
+    sf.draw_rbutton("auto_cycle_refresh", &hz_lbl, rect(row_btn_l, ry, row_btn_r, ry + 30.0), v.caps.has_multi_refresh && rule.set_refresh, t.accent_std, v.hover_id, v.pressed_id);
 
     // Row 3: GPU Mode
     ry += 38.0;
     sf.draw_text(&sf.f_sec, if en { "GPU Strategy" } else { "独立显卡策略" }, rect(26.0, ry, 160.0, ry + 30.0), t.text_main);
-    let gpu_lbl = if !rule.set_gpu_mode {
+    let gpu_lbl = if !v.caps.has_dgpu {
+        if en { "iGPU Only" } else { "无独显 (自动跳过)" }
+    } else if !rule.set_gpu_mode {
         keep
     } else {
         match rule.gpu_mode.as_str() {
@@ -490,13 +527,13 @@ unsafe fn paint_auto_tab(sf: &mut RenderSurface, v: &ViewSnapshot<'_>, lw: f32) 
             _ => keep,
         }
     };
-    sf.draw_rbutton("auto_cycle_gpu", gpu_lbl, rect(row_btn_l, ry, row_btn_r, ry + 30.0), rule.set_gpu_mode, t.accent_eco, v.hover_id, v.pressed_id);
+    sf.draw_rbutton("auto_cycle_gpu", gpu_lbl, rect(row_btn_l, ry, row_btn_r, ry + 30.0), v.caps.has_dgpu && rule.set_gpu_mode, t.accent_eco, v.hover_id, v.pressed_id);
 
-    // Row 4: CPU Preset (P4 / P0 / Unchanged)
+    // Row 4: CPU Preset
     ry += 38.0;
     sf.draw_text(&sf.f_sec, if en { "CPU Preset" } else { "CPU 功耗策略" }, rect(26.0, ry, 160.0, ry + 30.0), t.text_main);
     let cpu_lbl = match rule.cpu_preset.as_str() {
-        "p4" => if en { "P4 Sweetspot (DC)" } else { "P4 拔电甜点档" },
+        "p4" => if en { "DC Sweetspot" } else { "拔电省电甜点档" },
         "p0" => if en { "P0 Win11 Factory" } else { "P0 出厂默认档" },
         _ => keep,
     };
@@ -512,7 +549,7 @@ unsafe fn paint_auto_tab(sf: &mut RenderSurface, v: &ViewSnapshot<'_>, lw: f32) 
     };
     sf.draw_rbutton("auto_cycle_kbd", &kbd_lbl, rect(row_btn_l, ry, row_btn_r, ry + 30.0), rule.set_kbd_timeout, t.accent_std, v.hover_id, v.pressed_id);
 
-    // Row 6: Screen Brightness Toggle + Slider
+    // Row 6: Brightness Toggle + Slider
     ry += 38.0;
     sf.draw_text(&sf.f_sec, if en { "Brightness" } else { "自动亮度调节" }, rect(26.0, ry, 160.0, ry + 30.0), t.text_main);
     let br_lbl = if !rule.set_brightness {
@@ -542,16 +579,7 @@ unsafe fn paint_auto_tab(sf: &mut RenderSurface, v: &ViewSnapshot<'_>, lw: f32) 
         v.dragging_slider,
     );
 
-    // Bottom Test / Apply Now Button
-    sf.draw_rbutton(
-        "auto_apply_now",
-        tr(l, "auto_apply_test"),
-        rect(26.0, y + 362.0, lw - 26.0, y + 396.0),
-        true,
-        accent_ctx,
-        v.hover_id,
-        v.pressed_id,
-    );
+    sf.draw_rbutton("auto_apply_now", tr(l, "auto_apply_test"), rect(26.0, y + 362.0, lw - 26.0, y + 396.0), true, accent_ctx, v.hover_id, v.pressed_id);
 }
 
 unsafe fn paint_extra_tab(sf: &mut RenderSurface, v: &ViewSnapshot<'_>, lw: f32) {
@@ -650,27 +678,32 @@ unsafe fn paint_extra_tab(sf: &mut RenderSurface, v: &ViewSnapshot<'_>, lw: f32)
         }
     }
 
-    // Card 4: Reset Software Config vs Full Pre-Uninstall Baseline Restore (distinct!)
+    // Card 4: Reset Software Config vs Full Pre-Uninstall Baseline Restore
     y += 102.0;
     sf.draw_card(rect(16.0, y, lw - 16.0, y + 64.0));
     sf.draw_text(&sf.f_sec, tr(l, "sec_safety"), rect(26.0, y + 5.0, lw - 26.0, y + 23.0), t.text_main);
     sf.draw_rbutton("btn_reset_cfg", tr(l, "btn_reset_cfg"), rect(26.0, y + 28.0, 26.0 + hw, y + 56.0), false, t.accent_std, v.hover_id, v.pressed_id);
     sf.draw_rbutton("btn_restore_base", tr(l, "btn_restore_base"), rect(34.0 + hw, y + 28.0, lw - 26.0, y + 56.0), true, t.accent_custom, v.hover_id, v.pressed_id);
 
-    // Bottom NVRAM summary + Hidden Danger BIOS Admin
+    // Bottom Profile / Verified NVRAM summary + Hidden Danger BIOS Admin
     y += 70.0;
     let nv_txt = if v.nvram.readable {
         format!(
-            "NVRAM: TCC={}°C | ReBAR={} | S0ix={} | CFG={}",
+            "Profile: {} | TCC={}°C | ReBAR={} | S0ix={} | CFG={}",
+            v.identity.baseboard_sku,
             v.nvram.tj_max_effective_c,
             if v.nvram.resizable_bar { "ON" } else { "OFF" },
             if v.nvram.low_power_s0_idle { "ON" } else { "OFF" },
             if v.nvram.cfg_lock { "Lock" } else { "Open" }
         )
-    } else if en {
-        "NVRAM Read-Only: Admin required".into()
     } else {
-        "NVRAM只读: 需管理员权限".into()
+        format!(
+            "Profile: {} ({}) | SKU={} | BIOS {}",
+            v.profile.id,
+            if v.profile.verified { "Verified" } else { "Generic/Community" },
+            if v.identity.baseboard_sku.is_empty() { "N/A" } else { &v.identity.baseboard_sku },
+            v.identity.bios_version
+        )
     };
     sf.draw_text(&sf.f_small, &nv_txt, rect(18.0, y, lw - 18.0, y + 17.0), t.text_muted);
 
@@ -807,7 +840,7 @@ Your current BIOS / hardware settings and baseline.json are NOT altered.".to_str
             let base_desc = match v.baseline {
                 Some(b) => b.summary_line(en),
                 None => if en {
-                    "Baseline not yet captured — will use defaults if missing.".into()
+                    "Baseline not yet captured — please wait a few seconds.".into()
                 } else {
                     "正在后台抓拍原始基线，请稍候片刻重试。".into()
                 },
