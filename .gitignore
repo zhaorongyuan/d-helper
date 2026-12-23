@@ -4,6 +4,7 @@
 *.pdb
 *.log
 *.png
+!docs/screenshots/*.png
 config.json
 baseline.json
 .DS_Store
