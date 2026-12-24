@@ -59,56 +59,56 @@ impl ThemePalette {
     pub fn dark() -> Self {
         Self {
             is_dark: true,
-            form_back: c_rgb(28, 28, 28),          // #1C1C1C
-            card_bg: c_rgb(36, 36, 36),            // #242424
-            card_border: c_rgb(48, 48, 48),        // #303030
-            btn_bg: c_rgb(46, 46, 46),             // #2E2E2E
-            btn_hover: c_rgb(56, 56, 56),          // #383838
-            btn_pressed: c_rgb(66, 66, 66),        // #424242
-            btn_border: c_rgb(64, 64, 64),         // #404040
-            text_main: c_rgb(240, 240, 240),       // #F0F0F0
-            text_btn: c_rgb(228, 228, 228),        // #E4E4E4
-            text_muted: c_rgb(168, 168, 168),      // #A8A8A8
-            slider_empty: c_rgb(70, 70, 70),       // #464646
-            slider_thumb_outer: c_rgb(245, 245, 245),
-            slider_thumb_ring: c_rgb(40, 40, 40),
-            danger_bg: c_rgb(56, 24, 24),
-            danger_hover: c_rgb(76, 26, 26),
-            danger_pressed: c_rgb(95, 28, 28),
-            danger_text: c_rgb(255, 215, 215),
-            backdrop: with_alpha(c_rgb(0, 0, 0), 0.72),
-            accent_eco: c_rgb(6, 180, 138),        // #06B48A
-            accent_std: c_rgb(58, 174, 239),       // #3AAEEF
-            accent_turbo: c_rgb(255, 42, 42),      // #FF2A2A
-            accent_custom: c_rgb(255, 128, 0),     // #FF8000
+            form_back: c_rgb(32, 34, 37),          // #202225 Soft charcoal
+            card_bg: c_rgb(41, 44, 48),            // #292C30
+            card_border: c_rgb(55, 59, 64),        // #373B40
+            btn_bg: c_rgb(50, 53, 58),             // #32353A
+            btn_hover: c_rgb(60, 64, 70),          // #3C4046
+            btn_pressed: c_rgb(69, 73, 80),        // #454950
+            btn_border: c_rgb(66, 70, 76),         // #42464C
+            text_main: c_rgb(218, 221, 226),       // #DADDE2 Low-glare silver
+            text_btn: c_rgb(198, 202, 208),        // #C6CAD0
+            text_muted: c_rgb(144, 150, 158),      // #90969E
+            slider_empty: c_rgb(72, 76, 82),       // #484C52
+            slider_thumb_outer: c_rgb(220, 223, 228),
+            slider_thumb_ring: c_rgb(56, 60, 66),
+            danger_bg: c_rgb(58, 40, 42),          // Muted dark rose
+            danger_hover: c_rgb(72, 46, 48),
+            danger_pressed: c_rgb(84, 52, 54),
+            danger_text: c_rgb(214, 162, 162),
+            backdrop: with_alpha(c_rgb(12, 14, 16), 0.68),
+            accent_eco: c_rgb(86, 158, 134),       // #569E86 Soft sage green
+            accent_std: c_rgb(102, 154, 194),      // #669AC2 Calm steel blue
+            accent_turbo: c_rgb(196, 108, 108),    // #C46C6C Muted coral red
+            accent_custom: c_rgb(196, 142, 92),    // #C48E5C Warm sand amber
         }
     }
 
     pub fn light() -> Self {
         Self {
             is_dark: false,
-            form_back: c_rgb(243, 243, 243),       // #F3F3F3 Win11 Mica Light
-            card_bg: c_rgb(255, 255, 255),         // #FFFFFF
-            card_border: c_rgb(226, 226, 226),     // #E2E2E2
-            btn_bg: c_rgb(248, 248, 248),          // #F8F8F8
-            btn_hover: c_rgb(238, 238, 238),       // #EEEEEE
-            btn_pressed: c_rgb(226, 226, 226),     // #E2E2E2
-            btn_border: c_rgb(212, 212, 212),      // #D4D4D4
-            text_main: c_rgb(24, 24, 24),          // #181818
-            text_btn: c_rgb(38, 38, 38),           // #262626
-            text_muted: c_rgb(96, 96, 96),         // #606060
-            slider_empty: c_rgb(210, 210, 210),    // #D2D2D2
-            slider_thumb_outer: c_rgb(255, 255, 255),
-            slider_thumb_ring: c_rgb(185, 185, 185),
-            danger_bg: c_rgb(254, 242, 242),       // Soft rose #FEF2F2
-            danger_hover: c_rgb(254, 226, 226),    // #FEE2E2
-            danger_pressed: c_rgb(252, 204, 204),
-            danger_text: c_rgb(185, 28, 28),       // Deep red #B91C1C
-            backdrop: with_alpha(c_rgb(15, 15, 15), 0.45),
-            accent_eco: c_rgb(5, 150, 105),        // #059669
-            accent_std: c_rgb(2, 132, 199),        // #0284C7
-            accent_turbo: c_rgb(220, 38, 38),      // #DC2626
-            accent_custom: c_rgb(234, 88, 12),     // #EA580C
+            form_back: c_rgb(236, 238, 241),       // #ECEEF1 Soft Win11 neutral mist
+            card_bg: c_rgb(246, 247, 249),         // #F6F7F9 Gentle low-glare card
+            card_border: c_rgb(225, 229, 234),     // #E1E5EA
+            btn_bg: c_rgb(241, 243, 246),          // #F1F3F6
+            btn_hover: c_rgb(233, 236, 240),       // #E9ECF0
+            btn_pressed: c_rgb(224, 228, 233),     // #E0E4E9
+            btn_border: c_rgb(218, 222, 228),      // #DADEE4
+            text_main: c_rgb(66, 73, 82),          // #424952 Calm slate (no harsh black)
+            text_btn: c_rgb(84, 92, 102),          // #545C66 Soft regular label
+            text_muted: c_rgb(134, 142, 152),      // #868E98
+            slider_empty: c_rgb(214, 218, 224),    // #D6DAE0
+            slider_thumb_outer: c_rgb(249, 250, 251),
+            slider_thumb_ring: c_rgb(194, 200, 208),
+            danger_bg: c_rgb(248, 241, 241),       // Very soft rose
+            danger_hover: c_rgb(243, 231, 231),
+            danger_pressed: c_rgb(236, 220, 220),
+            danger_text: c_rgb(154, 82, 82),       // #9A5252 Soft muted crimson
+            backdrop: with_alpha(c_rgb(28, 31, 36), 0.36),
+            accent_eco: c_rgb(72, 142, 118),       // #488E76 Muted jade
+            accent_std: c_rgb(82, 132, 170),       // #5284AA Calm slate blue
+            accent_turbo: c_rgb(174, 94, 94),      // #AE5E5E Dusty coral
+            accent_custom: c_rgb(176, 124, 82),    // #B07C52 Warm muted sand
         }
     }
 
@@ -226,6 +226,7 @@ pub struct RenderSurface {
     pub f_title: IDWriteTextFormat,
     pub f_sec: IDWriteTextFormat,
     pub f_body: IDWriteTextFormat,
+    pub f_body_light: IDWriteTextFormat,
     pub f_body_l: IDWriteTextFormat,
     pub f_small: IDWriteTextFormat,
     pub f_small_r: IDWriteTextFormat,
@@ -299,6 +300,7 @@ impl RenderSurface {
             f_title: mk_fmt(14.5, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING),
             f_sec: mk_fmt(11.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING),
             f_body: mk_fmt(11.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER),
+            f_body_light: mk_fmt(11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER),
             f_body_l: mk_fmt(11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING),
             f_small: mk_fmt(10.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING),
             f_small_r: mk_fmt(10.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING),
@@ -413,17 +415,17 @@ impl RenderSurface {
         self.fill_round_rect(r, 6.0, bg);
 
         if active {
-            let tint_a = if self.theme.is_dark { 0.14 } else { 0.12 };
+            let tint_a = if self.theme.is_dark { 0.10 } else { 0.09 };
             self.fill_round_rect(r, 6.0, with_alpha(accent, tint_a));
             self.draw_round_border(
                 rect(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5),
                 6.0,
-                accent,
-                1.8,
+                with_alpha(accent, 0.78),
+                1.35,
             );
         } else {
             let border = if hovered {
-                with_alpha(accent, 0.55)
+                with_alpha(accent, 0.38)
             } else {
                 self.theme.btn_border
             };
@@ -435,7 +437,12 @@ impl RenderSurface {
         } else {
             self.theme.text_btn
         };
-        self.draw_text(&self.f_body, text, r, txt_col);
+        let body_fmt = if self.theme.is_dark {
+            &self.f_body
+        } else {
+            &self.f_body_light
+        };
+        self.draw_text(body_fmt, text, r, txt_col);
         self.hits.push(HitRect {
             id: id.to_string(),
             rect: r,
@@ -463,10 +470,15 @@ impl RenderSurface {
         self.draw_round_border(
             r,
             6.0,
-            with_alpha(self.theme.accent_turbo, if hovered { 0.95 } else { 0.65 }),
-            if hovered { 1.5 } else { 1.0 },
+            with_alpha(self.theme.accent_turbo, if hovered { 0.70 } else { 0.42 }),
+            if hovered { 1.3 } else { 1.0 },
         );
-        self.draw_text(&self.f_body, text, r, self.theme.danger_text);
+        let body_fmt = if self.theme.is_dark {
+            &self.f_body
+        } else {
+            &self.f_body_light
+        };
+        self.draw_text(body_fmt, text, r, self.theme.danger_text);
         self.hits.push(HitRect {
             id: id.to_string(),
             rect: r,
@@ -497,7 +509,11 @@ impl RenderSurface {
             2.2,
             self.theme.slider_empty,
         );
-        self.fill_round_rect(rect(track_l, mid_y - 2.2, thumb_x, mid_y + 2.2), 2.2, accent);
+        self.fill_round_rect(
+            rect(track_l, mid_y - 2.2, thumb_x, mid_y + 2.2),
+            2.2,
+            with_alpha(accent, 0.85),
+        );
 
         let is_drag = dragging_id == Some(id);
         let is_hover = hover_id == Some(id);

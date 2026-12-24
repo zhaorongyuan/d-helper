@@ -34,11 +34,11 @@ pub unsafe fn create_tray_icon() -> HICON {
                 || ((x == 10 || x == 11) && (5..=10).contains(&y))
                 || (x == 9 && (y == 4 || y == 11));
             pixels[y * 16 + x] = if letter_d {
-                0xFFFFFFFF
+                0xFFF1F5F9
             } else if border {
-                0xFF1D4ED8
+                0xFF3B526B
             } else {
-                0xFF2563EB
+                0xFF4F6D8A
             };
         }
     }
@@ -55,7 +55,7 @@ pub unsafe fn create_tray_icon() -> HICON {
     CreateIconIndirect(&ii).unwrap_or_default()
 }
 
-pub unsafe fn add_tray_icon(hwnd: HWND, hicon: HICON, callback_msg: u32, tip: &str) {
+pub unsafe fn add_tray_icon(hwnd: HWND, hicon: HICON, callback_msg: u32, tip: &str) -> bool {
     let mut nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
@@ -68,10 +68,15 @@ pub unsafe fn add_tray_icon(hwnd: HWND, hicon: HICON, callback_msg: u32, tip: &s
     for (dst, src) in nid.szTip.iter_mut().zip(tip.encode_utf16()) {
         *dst = src;
     }
-    let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+    Shell_NotifyIconW(NIM_ADD, &nid).as_bool()
 }
 
-pub unsafe fn update_tray_tooltip(hwnd: HWND, hicon: HICON, tip: &str) {
+pub unsafe fn update_tray_tooltip(
+    hwnd: HWND,
+    hicon: HICON,
+    callback_msg: u32,
+    tip: &str,
+) -> bool {
     let mut nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
@@ -83,7 +88,12 @@ pub unsafe fn update_tray_tooltip(hwnd: HWND, hicon: HICON, tip: &str) {
     for (dst, src) in nid.szTip.iter_mut().zip(tip.encode_utf16()) {
         *dst = src;
     }
-    let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+    if Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() {
+        true
+    } else {
+        // Self-heal: if Explorer wasn't ready at logon or restarted, re-add the tray icon!
+        add_tray_icon(hwnd, hicon, callback_msg, tip)
+    }
 }
 
 pub unsafe fn remove_tray_icon(hwnd: HWND) {

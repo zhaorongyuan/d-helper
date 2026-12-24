@@ -19,7 +19,7 @@ use crate::ui::render::{apply_win11_dwm_style, resolve_dark_mode, RenderSurface}
 use crate::ui::tray::TrayAction;
 use crate::ui::views::{paint_panel, ModalKind, Tab, ViewSnapshot};
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
@@ -41,13 +41,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow,
-    DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos, GetMessageW, LoadCursorW,
-    PostMessageW, PostQuitMessage, RegisterClassW, SetCursor, SetForegroundWindow, SetWindowPos,
-    ShowWindow, TranslateMessage, HICON, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MSG, MSGFLT_ALLOW,
-    PBT_APMPOWERSTATUSCHANGE, SWP_SHOWWINDOW, SW_HIDE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED,
-    WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SETTINGCHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos, GetMessageW, KillTimer,
+    LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetCursor,
+    SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, HICON, HWND_TOPMOST,
+    IDC_ARROW, IDC_HAND, MSG, MSGFLT_ALLOW, PBT_APMPOWERSTATUSCHANGE, SWP_SHOWWINDOW, SW_HIDE,
+    WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
+    WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -55,6 +56,8 @@ const WM_BIOS_EVT: u32 = WM_APP + 2;
 const WM_API_NOTIFY: u32 = WM_APP + 3;
 const WM_WORKER_EVENT: u32 = WM_APP + 4;
 const WM_SHOW_EXISTING: u32 = WM_APP + 5;
+const TIMER_TRAY_RETRY: usize = 101;
+static WM_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
 const HK_TOGGLE_PANEL: i32 = 1;
 const HK_CYCLE_THERMAL: i32 = 2;
@@ -231,12 +234,20 @@ fn run_tray_gui_inner(ctrl: HardwareController, start_visible: bool) -> Result<(
         .map_err(|e| format!("CreateWindowExW failed: {e}"))?;
 
         apply_win11_dwm_style(hwnd, is_dark);
-        // Allow non-elevated second-instance launches to wake this elevated window without UAC
+        // Allow non-elevated second-instance launches and Explorer TaskbarCreated broadcasts through UIPI
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_SHOW_EXISTING, MSGFLT_ALLOW, None);
+        let tb_msg = RegisterWindowMessageW(w!("TaskbarCreated"));
+        WM_TASKBAR_CREATED.store(tb_msg, Ordering::SeqCst);
+        if tb_msg != 0 {
+            let _ = ChangeWindowMessageFilterEx(hwnd, tb_msg, MSGFLT_ALLOW, None);
+        }
 
         let surface = RenderSurface::new_software(hwnd, PANEL_DIP_W as u32, PANEL_DIP_H as u32, is_dark)?;
         let hicon = tray::create_tray_icon();
-        tray::add_tray_icon(hwnd, hicon, WM_TRAY, "D-Helper · Dell Control Center");
+        if !tray::add_tray_icon(hwnd, hicon, WM_TRAY, "D-Helper · Dell Control Center") {
+            // Explorer tray may still be initializing during logon autostart; retry every 2s until added
+            let _ = SetTimer(hwnd, TIMER_TRAY_RETRY, 2000, None);
+        }
 
         if cfg_snap.hotkeys.enabled {
             let mods = HOT_KEY_MODIFIERS(MOD_CONTROL.0 | MOD_ALT.0 | MOD_NOREPEAT.0);
@@ -543,7 +554,9 @@ impl UiApp {
         };
         let tip = format!("D-Helper · {} | {}{}", mode_lbl, fan_txt, gpu_part);
         unsafe {
-            tray::update_tray_tooltip(self.hwnd, self.hicon, &tip);
+            if tray::update_tray_tooltip(self.hwnd, self.hicon, WM_TRAY, &tip) {
+                let _ = KillTimer(self.hwnd, TIMER_TRAY_RETRY);
+            }
         }
     }
 
@@ -1130,7 +1143,26 @@ unsafe extern "system" fn main_wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let tb_msg = WM_TASKBAR_CREATED.load(Ordering::Relaxed);
+    if tb_msg != 0 && msg == tb_msg {
+        with_app(|a| {
+            let _ = tray::add_tray_icon(a.hwnd, a.hicon, WM_TRAY, "D-Helper · Dell Control Center");
+            a.sync_tray_tip();
+        });
+        return LRESULT(0);
+    }
     match msg {
+        WM_TIMER => {
+            if wparam.0 == TIMER_TRAY_RETRY {
+                with_app(|a| {
+                    if tray::add_tray_icon(a.hwnd, a.hicon, WM_TRAY, "D-Helper · Dell Control Center") {
+                        let _ = KillTimer(hwnd, TIMER_TRAY_RETRY);
+                        a.sync_tray_tip();
+                    }
+                });
+            }
+            LRESULT(0)
+        }
         WM_ERASEBKGND => LRESULT(1),
         WM_CLOSE => {
             with_app(|a| a.hide_panel(false));

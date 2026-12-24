@@ -233,7 +233,7 @@ pub fn autostart_install() -> Result<(), String> {
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>D-Helper Hardware Control Center (UAC-free logon autostart)</Description></RegistrationInfo>
-  <Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><Delay>PT3S</Delay></LogonTrigger></Triggers>
   <Principals><Principal id="Author"><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
@@ -244,7 +244,7 @@ pub fn autostart_install() -> Result<(), String> {
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <Priority>7</Priority>
   </Settings>
-  <Actions Context="Author"><Exec><Command>{exe_str}</Command></Exec></Actions>
+  <Actions Context="Author"><Exec><Command>{exe_str}</Command><Arguments>gui</Arguments></Exec></Actions>
 </Task>"#
     );
     let tmp_xml = std::env::temp_dir().join("d_helper_autostart_task.xml");
