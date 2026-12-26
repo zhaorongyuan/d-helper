@@ -260,6 +260,10 @@ pub fn set_gpu_eco_mode(eco: bool) -> Result<GpuStatus, String> {
     if !st.present {
         return Err("No discrete GPU found on this laptop".into());
     }
+    // Idempotent guard: skip CM_Enable/Disable_DevNode when already in desired state
+    if st.enabled == !eco {
+        return Ok(st);
+    }
     set_devnode_enabled(&st.instance_id, !eco)?;
     std::thread::sleep(std::time::Duration::from_millis(600));
     Ok(get_discrete_gpu_status())
@@ -272,6 +276,9 @@ pub fn set_motion_sensor_enabled_for(
     let st = get_motion_sensor_status_for(quirk);
     if !st.present {
         return Err("Motion sensor not found on this laptop".into());
+    }
+    if st.enabled == enable {
+        return Ok(st);
     }
     set_devnode_enabled(&st.instance_id, enable)?;
     std::thread::sleep(std::time::Duration::from_millis(300));

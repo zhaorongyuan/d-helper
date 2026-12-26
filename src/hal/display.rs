@@ -58,6 +58,19 @@ pub fn get_display_info() -> Result<DisplayInfo, String> {
     }
 }
 
+pub fn resolve_best_refresh_rate(supported: &[u32], target_hz: u32) -> Option<u32> {
+    if supported.is_empty() {
+        return None;
+    }
+    if supported.contains(&target_hz) {
+        return Some(target_hz);
+    }
+    supported
+        .iter()
+        .copied()
+        .min_by_key(|&r| (r as i64 - target_hz as i64).abs())
+}
+
 pub fn set_refresh_rate(target_hz: u32) -> Result<u32, String> {
     unsafe {
         let mut cur = DEVMODEW {
@@ -71,15 +84,12 @@ pub fn set_refresh_rate(target_hz: u32) -> Result<u32, String> {
             return Ok(target_hz);
         }
         let info = get_display_info()?;
-        let best = if info.supported_rates.contains(&target_hz) {
-            target_hz
-        } else {
-            *info
-                .supported_rates
-                .iter()
-                .min_by_key(|&&r| (r as i64 - target_hz as i64).abs())
-                .ok_or("No supported refresh rate found")?
-        };
+        let best = resolve_best_refresh_rate(&info.supported_rates, target_hz)
+            .ok_or("No supported refresh rate found")?;
+        // Avoid redundant ChangeDisplaySettingsExW modeset flash when nearest rate is already active
+        if best == cur.dmDisplayFrequency {
+            return Ok(best);
+        }
         cur.dmDisplayFrequency = best;
         cur.dmFields = DM_DISPLAYFREQUENCY;
         let rc = ChangeDisplaySettingsExW(
@@ -107,5 +117,18 @@ pub fn turn_off_display() {
             WPARAM(SC_MONITORPOWER as usize),
             LPARAM(2),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_best_refresh_rate_picks_exact_or_nearest() {
+        assert_eq!(resolve_best_refresh_rate(&[60, 165], 165), Some(165));
+        assert_eq!(resolve_best_refresh_rate(&[60], 165), Some(60));
+        assert_eq!(resolve_best_refresh_rate(&[60, 120], 165), Some(120));
+        assert_eq!(resolve_best_refresh_rate(&[], 60), None);
     }
 }
