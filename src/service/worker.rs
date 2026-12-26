@@ -15,6 +15,7 @@ use std::time::Duration;
 pub enum WorkerCmd {
     RefreshStatus,
     SetThermal { mode: ThermalMode, on_ac: bool, show_osd: bool },
+    SetGpuD3Sleep,
     SetGpuEco(bool),
     KillGpuApps,
     SetRefresh(u32),
@@ -181,6 +182,24 @@ impl UiWorker {
                                 Err(e) => push(WorkerEvent::Toast(e)),
                             }
                         }
+                        WorkerCmd::SetGpuD3Sleep => match ctrl_c.enter_gpu_d3_sleep(true) {
+                            Ok((st, killed)) => {
+                                let msg = if killed > 0 {
+                                    if en {
+                                        format!("D3 Sleep (0W): stopped {killed} GPU app(s)")
+                                    } else {
+                                        format!("D3 休眠省电: 已释放 {killed} 个独显进程")
+                                    }
+                                } else if en {
+                                    "D3 Sleep (0W): driver active for true D3cold sleep".into()
+                                } else {
+                                    "D3 休眠省电: 保持驱动接管真 D3 (0W) 休眠".into()
+                                };
+                                push(WorkerEvent::GpuUpdated(st, msg));
+                                push(WorkerEvent::StatusUpdated(ctrl_c.status_cached()));
+                            }
+                            Err(e) => push(WorkerEvent::Toast(e)),
+                        },
                         WorkerCmd::SetGpuEco(eco) => match ctrl_c.set_gpu_eco(eco, true) {
                             Ok(st) => {
                                 let msg = if eco {

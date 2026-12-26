@@ -733,14 +733,15 @@ impl UiApp {
                     show_osd,
                 });
             }
+            "gpu_d3" => self.worker.send(WorkerCmd::SetGpuD3Sleep),
             "gpu_eco" => self.worker.send(WorkerCmd::SetGpuEco(true)),
             "gpu_std" => self.worker.send(WorkerCmd::SetGpuEco(false)),
             "gpu_opt" => {
                 self.ctrl.enable_gpu_auto_optimized();
                 self.toast_msg = if en {
-                    "GPU Auto-Optimize enabled (Eco on Battery / Standard on AC)".into()
+                    "GPU Auto-Optimize: D3 Sleep (0W) on Battery / Standard on AC".into()
                 } else {
-                    "已开启显卡自动优化 (拔电Eco / 插电混合)".into()
+                    "已开启显卡自动优化 (拔电 D3 休眠 0W / 插电混合)".into()
                 };
             }
             "gpu_kill" => self.worker.send(WorkerCmd::KillGpuApps),
@@ -950,11 +951,12 @@ impl UiApp {
                     let r = if edit_ac { &mut c.ac_auto } else { &mut c.dc_auto };
                     if !r.set_gpu_mode {
                         r.set_gpu_mode = true;
-                        r.gpu_mode = "eco".into();
+                        r.gpu_mode = "d3_sleep".into();
                     } else {
                         match r.gpu_mode.as_str() {
-                            "eco" => r.gpu_mode = "standard".into(),
-                            "standard" => r.gpu_mode = "kill_apps".into(),
+                            "d3_sleep" => r.gpu_mode = "kill_apps".into(),
+                            "kill_apps" => r.gpu_mode = "standard".into(),
+                            "standard" => r.gpu_mode = "eco".into(),
                             _ => r.set_gpu_mode = false,
                         }
                     }

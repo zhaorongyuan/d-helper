@@ -57,7 +57,7 @@ pub enum Commands {
     Kbd { level: String },
     /// 控制键盘背光超时: ac|batt <5s|10s|15s|30s|1m|5m|15m|Never>
     KbdTimeout { source: String, timeout: String },
-    /// 显卡控制: status | eco | standard | apps | kill-apps
+    /// 显卡控制: status | d3 | standard | apps | kill-apps | eco (仅排错，Optimus 禁用设备会增耗)
     Gpu { action: String },
     /// 重力传感器 (防晃动降频): status | disable | enable
     Sensor { action: String },
@@ -244,6 +244,13 @@ pub fn run_cli(cmd: Commands, as_json: bool, ctrl: &HardwareController) -> Resul
             "status" => {
                 println!("{}", serde_json::to_string_pretty(&ctrl.get_gpu_status()).unwrap());
             }
+            "d3" | "d3_sleep" | "sleep" => {
+                let (st, killed) = ctrl.enter_gpu_d3_sleep(false)?;
+                println!(
+                    "{}",
+                    serde_json::json!({ "ok": true, "killed_apps": killed, "gpu": st })
+                );
+            }
             "eco" => {
                 let st = ctrl.set_gpu_eco(true, false)?;
                 println!("{}", serde_json::to_string_pretty(&st).unwrap());
@@ -259,7 +266,7 @@ pub fn run_cli(cmd: Commands, as_json: bool, ctrl: &HardwareController) -> Resul
                 println!("{}", serde_json::to_string_pretty(&ctrl.kill_gpu_apps()).unwrap());
             }
             _ => {
-                return Err("gpu action 必须是 status | eco | standard | apps | kill-apps".into());
+                return Err("gpu action 必须是 status | d3 | standard | apps | kill-apps | eco".into());
             }
         },
         Commands::Sensor { action } => match action.to_ascii_lowercase().as_str() {

@@ -465,6 +465,9 @@ impl HardwareController {
         }
         if auto.set_gpu_mode {
             match auto.gpu_mode.as_str() {
+                "d3_sleep" => {
+                    let _ = self.enter_gpu_d3_sleep(false);
+                }
                 "eco" => {
                     let _ = device::set_gpu_eco_mode(true);
                 }
@@ -647,11 +650,29 @@ impl HardwareController {
         Ok(st)
     }
 
+    /// True Dell Optimus 0W power-saving mode:
+    /// Keeps the dGPU driver loaded (re-enables if disabled!) so NVIDIA/AMD Optimus puts the chip into D3cold (0W),
+    /// and stops user apps holding the dGPU awake. (Disabling the PCIe device on Dell Optimus laptops unloads
+    /// nvlddmkm.sys and causes +15~20W unmanaged idle drain!)
+    pub fn enter_gpu_d3_sleep(&self, persist_pref: bool) -> Result<(GpuStatus, usize), String> {
+        let cur = device::get_discrete_gpu_status();
+        if cur.present && !cur.enabled {
+            let _ = device::set_gpu_eco_mode(false)?;
+        }
+        let killed = device::kill_gpu_apps();
+        if persist_pref {
+            self.update_config(|c| {
+                c.ui.gpu_mode_pref = "d3_sleep".into();
+            });
+        }
+        Ok((device::get_discrete_gpu_status(), killed.len()))
+    }
+
     pub fn enable_gpu_auto_optimized(&self) {
         self.update_config(|c| {
             c.ui.gpu_mode_pref = "optimized".into();
             c.dc_auto.set_gpu_mode = true;
-            c.dc_auto.gpu_mode = "eco".into();
+            c.dc_auto.gpu_mode = "d3_sleep".into();
             c.ac_auto.set_gpu_mode = true;
             c.ac_auto.gpu_mode = "standard".into();
         });

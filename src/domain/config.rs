@@ -209,7 +209,7 @@ impl Default for AppConfig {
                 set_brightness: false,
                 brightness: 35,
                 set_gpu_mode: false,
-                gpu_mode: "eco".into(),
+                gpu_mode: "d3_sleep".into(),
                 set_kbd_timeout: false,
                 kbd_timeout: "1m".into(),
             },

@@ -103,6 +103,8 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         (Lang::En, "sec_gpu") => "Discrete GPU Mode",
         (Lang::Zh, "gpu_kill") => "释放独显进程",
         (Lang::En, "gpu_kill") => "Stop GPU Apps",
+        (Lang::Zh, "gpu_d3") => "D3 休眠 (0W)",
+        (Lang::En, "gpu_d3") => "D3 Sleep (0W)",
         (Lang::Zh, "gpu_eco") => "Eco 纯核显",
         (Lang::En, "gpu_eco") => "Eco (iGPU)",
         (Lang::Zh, "gpu_std") => "Standard 混合",

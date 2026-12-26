@@ -266,8 +266,8 @@ unsafe fn paint_main_tab(sf: &mut RenderSurface, v: &ViewSnapshot<'_>, lw: f32) 
             v.pressed_id,
         );
         let gpref = v.cfg.ui.gpu_mode_pref.as_str();
-        sf.draw_rbutton("gpu_eco", tr(l, "gpu_eco"), rect(26.0, y + 31.0, 26.0 + gw, y + 62.0), !v.status.gpu.enabled, t.accent_eco, v.hover_id, v.pressed_id);
-        sf.draw_rbutton("gpu_std", tr(l, "gpu_std"), rect(26.0 + gw + 6.0, y + 31.0, 26.0 + gw * 2.0 + 6.0, y + 62.0), v.status.gpu.enabled && gpref != "optimized", t.accent_std, v.hover_id, v.pressed_id);
+        sf.draw_rbutton("gpu_d3", tr(l, "gpu_d3"), rect(26.0, y + 31.0, 26.0 + gw, y + 62.0), v.status.gpu.enabled && gpref == "d3_sleep", t.accent_eco, v.hover_id, v.pressed_id);
+        sf.draw_rbutton("gpu_std", tr(l, "gpu_std"), rect(26.0 + gw + 6.0, y + 31.0, 26.0 + gw * 2.0 + 6.0, y + 62.0), v.status.gpu.enabled && gpref != "d3_sleep" && gpref != "optimized", t.accent_std, v.hover_id, v.pressed_id);
         sf.draw_rbutton("gpu_opt", tr(l, "gpu_opt"), rect(26.0 + (gw + 6.0) * 2.0, y + 31.0, lw - 26.0, y + 62.0), gpref == "optimized", t.accent_custom, v.hover_id, v.pressed_id);
         y += 80.0;
     }
@@ -521,9 +521,10 @@ unsafe fn paint_auto_tab(sf: &mut RenderSurface, v: &ViewSnapshot<'_>, lw: f32) 
         keep
     } else {
         match rule.gpu_mode.as_str() {
-            "eco" => if en { "Eco (Disable dGPU)" } else { "Eco 纯核显 (禁独显)" },
-            "standard" => if en { "Standard (Hybrid)" } else { "Standard 混合模式" },
+            "d3_sleep" => if en { "D3 Sleep (0W · Rec)" } else { "D3 休眠省电 (推荐 0W)" },
             "kill_apps" => if en { "Stop GPU Apps Only" } else { "仅释放独显进程" },
+            "standard" => if en { "Standard (Hybrid)" } else { "Standard 混合模式" },
+            "eco" => if en { "Disable dGPU (Debug)" } else { "禁独显 (排错·可能耗电)" },
             _ => keep,
         }
     };

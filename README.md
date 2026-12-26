@@ -78,10 +78,10 @@
   - Keyboard Backlight Battery Timeout & Optional Target Brightness slider
 - Every rule explicitly supports **Keep Unchanged** and includes a **Run Current Rule Now** test button.
 
-### 3. Discrete GPU Control & Zero Wake-Up (`RTX` / `AMD RX` / `iGPU`)
+### 3. Discrete GPU Control & True D3 (0W) Sleep (`RTX` / `AMD RX` / `iGPU`)
 - Automatically detects NVIDIA (`VEN_10DE`) and discrete AMD Radeon (`VEN_1002`) GPUs and adapts labels dynamically (e.g. `RTX 3050`, `RTX 3060`, `RTX 4060`).
 - **iGPU-only laptops** automatically hide the GPU card and display `iGPU Only` in the header.
-- Switch between **Eco (iGPU Only, reboot-free disable)**, **Standard (Hybrid)**, and **Optimized**, plus one-click **Stop GPU Apps** to release processes holding the dGPU awake.
+- **True Optimus D3 Sleep (0W)** (`v0.1.3+`): On Dell Optimus laptops without an EC physical power-cut rail, disabling the dGPU device in Device Manager unloads `nvlddmkm.sys` and actually *increases* idle battery drain by +15–20W (`31W` vs `10W` verified on Dell 7620!). D-Helper's **D3 Sleep (0W)** and **Optimized** modes keep the driver active so NVIDIA Optimus powers the GPU cleanly down to true **`D3cold (0W)`**, while stopping user processes holding it awake.
 - Forces `D2D1_RENDER_TARGET_TYPE_SOFTWARE` so opening the panel never wakes your dGPU out of `D3 (0W)` sleep.
 
 ### 4. Display Refresh Rate & Smooth WMI Brightness
