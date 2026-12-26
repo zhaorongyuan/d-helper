@@ -53,7 +53,7 @@
 
 | 对比项 | 官方 Dell Optimizer / MyDell | **D-Helper** |
 | :--- | :---: | :---: |
-| **安装包 / 成品体积** | 约 779 MB（多服务全家桶） | **约 1.04 MB**（单文件绿色 `.exe`） |
+| **安装包 / 成品体积** | 约 779 MB（多服务全家桶） | **约 1.13 MB**（单文件绿色 `.exe`） |
 | **后台常驻内存占用** | ~300 MB – 1,790 MB | **约 5 MB（托盘）/ 约 20 MB（展开面板）** |
 | **额外内核驱动** | 依赖多个常驻后台服务 | **零驱动**（纯 Dell 标准 ACPI/WMI + Win32 原生接口） |
 | **独显唤醒情况** | 打开界面常唤醒独显增加功耗 | **绝不唤醒**（纯 CPU Direct2D 软件渲染，全程 **`D3 0W`**） |
@@ -74,11 +74,14 @@
   - 散热性能模式 / 屏幕刷新率（低刷 / 高刷）/ 独立显卡策略 / CPU 功耗预设（如 12 代 P4 拔电甜点档）/ 键盘背光超时 / 自动亮度调节。
 - 每一项均支持显式选择 **「保持不变」**（绝不乱改你不想动的设置），并提供 **「立即试运行当前规则」** 按钮随时预览效果。
 
-### 3. 独立显卡真 `D3 (0W)` 休眠控制（RTX / AMD RX / 纯核显自适应）
+### 3. 显卡进程与调度中心 & 真 `D3 (0W)` 休眠（RTX / AMD RX / 纯核显自适应）
 - 自动识别 NVIDIA (`VEN_10DE`) 与 AMD Radeon (`VEN_1002`) 独显并动态展示简称（如 `RTX 3050` / `RTX 3060` / `RTX 4060`）。
 - **纯核显轻薄本** 自动隐藏独立显卡控制卡片，抬头清晰显示 `iGPU Only`。
-- **针对 Dell Optimus 实测优化（`v0.1.3+`）**：由于戴尔 Optimus 机型没有物理断电 EC 开关，直接在设备管理器禁用独显会卸载 `nvlddmkm.sys` 导致独显失去电源管理反而多耗 **+15~20W**（7620 实测禁用 `31.28W` vs `D3 休眠 10.33W`）。D-Helper 的 **「D3 休眠 (0W)」** 与 **「自动优化」** 会确保驱动在线以进入真正的 **`D3cold (0W)`** 深度休眠，并一键 **释放独显进程**。
-- 强制使用 `Direct2D SOFTWARE` 纯软件渲染 + Win11 原生 DWM 圆角与投影，打开面板时独显稳居 **`D3 (0W)` 深度休眠**。
+- **针对 Dell Optimus 实测优化（`v0.1.3+`）**：由于戴尔 Optimus 机型没有物理断电 EC 开关，直接在设备管理器禁用独显会卸载 `nvlddmkm.sys` 导致独显失去电源管理反而多耗 **+15~20W**（7620 实测禁用 `31.28W` vs `D3 休眠 10.33W`）。D-Helper 的 **「D3 休眠 (0W)」** 与 **「自动优化」** 会确保驱动在线以进入真正的 **`D3cold (0W)`** 深度休眠。
+- **「显卡进程与调度中心」弹窗（`v0.2.0+`）**：点击主面板 **`显卡调度`** 或顶栏显卡状态即可打开，全程零唤醒独显：
+  - **独显运行 / 核显运行**：只读扫描正在使用独显或核显的用户应用（按 exe 自动聚合多进程、过滤 Windows 桌面外壳进程），支持精准单应用结束与一键三态偏好切换（**自动 ↔ 核显 ↔ 独显**，重启对应软件生效）。
+  - **已配置规则 + 原始注册表无损还原**：完整读取 Windows 官方 `HKCU\Software\Microsoft\DirectX\UserGpuPreferences`（兼容传统 `.exe` 与微软商店 UWP 应用），保真保留 `AutoHDR` 等原生字段；首次修改前自动备份原始注册表（`gpu_prefs_backup.json`），支持**随时一键字节级精确还原**。
+- 强制使用 `Direct2D SOFTWARE` 纯软件渲染 + Win11 原生 DWM 圆角与投影，打开面板或扫描核显进程时独显稳居 **`D3 (0W)` 深度休眠**。
 
 ### 4. 屏幕刷新率自适应 & 丝滑亮度调节
 - 自动探测面板支持的刷新率集合（`60 / 120 / 144 / 165 / 240 Hz`），并在 60Hz 单刷新率屏幕上自动隐藏刷新率切换行。
@@ -98,7 +101,7 @@
 - **安全 BIOS 快捷开关**：开盖开机、通电开机、Fn 键锁定、摄像头/麦克风/蓝牙硬件隐私开关。
 - **配置重置 vs 卸载前一键还原**：
   - **恢复软件默认配置**：仅重置本软件 `config.json`，不触碰硬件状态；
-  - **一键还原初始状态（卸载前用）**：首次运行自动记录 `baseline.json`，卸载前一键还原散热、充电限制、刷新率、亮度、独显、重力传感器、安全 BIOS 开关、出厂 DC CPU 策略 (`P0`) 并清除开机自启任务。
+  - **一键还原初始状态（卸载前用）**：首次运行自动记录 `baseline.json` 与原始显卡偏好注册表，卸载前一键还原散热、充电限制、刷新率、亮度、独显、重力传感器、安全 BIOS 开关、`UserGpuPreferences` 显卡注册表、出厂 DC CPU 策略 (`P0`) 并清除开机自启任务。
 - **隐藏高危 BIOS 管理**：已验证机型支持只读展示主板 NVRAM 底层参数（`TCC 温度墙`、`ReBAR`、`S0ix`、`CFG Lock`）；100+ 项全量 BIOS 属性管理默认隐藏，进入强制弹出面板内嵌红框警告确认，命令行/API 写入高危项必须显式携带 `--allow-danger`。
 
 ### 8. 通用内核 + `models/*.json` 零代码扩展架构
@@ -159,8 +162,12 @@ d-helper.exe charge full
 d-helper.exe refresh 60
 d-helper.exe brightness 50
 
-# 独立显卡与防晃动重力传感器
-d-helper.exe gpu status | eco | standard | apps | kill-apps
+# 显卡状态、独显/核显进程扫描、三态偏好切换与注册表无损还原
+d-helper.exe gpu status | d3 | standard | apps --scope dgpu|igpu|all
+d-helper.exe gpu prefs
+d-helper.exe gpu pref "C:\Path\To\App.exe" auto|igpu|dgpu
+d-helper.exe gpu restore-prefs
+d-helper.exe gpu kill-apps | kill-pid <PID>
 d-helper.exe sensor status | disable | enable
 
 # 重置软件配置 & 卸载前还原初始状态
@@ -172,8 +179,8 @@ d-helper.exe autostart status | install | remove
 ```
 
 **本地 HTTP JSON API（`127.0.0.1:17620`）**：
-- `GET`：`/api/probe` · `/api/status` · `/api/status?full=1` · `/api/nvram` · `/api/bios` · `/api/services` · `/api/config` · `/api/baseline`
-- `POST`：`/api/thermal` · `/api/charge` · `/api/refresh` · `/api/brightness` · `/api/kbd` · `/api/gpu` · `/api/sensor` · `/api/bios` · `/api/config/reset` · `/api/baseline/restore`
+- `GET`：`/api/probe` · `/api/status` · `/api/status?full=1` · `/api/nvram` · `/api/bios` · `/api/services` · `/api/config` · `/api/baseline` · `/api/gpu/apps?scope=dgpu|igpu|all` · `/api/gpu/prefs`
+- `POST`：`/api/thermal` · `/api/charge` · `/api/refresh` · `/api/brightness` · `/api/kbd` · `/api/gpu` · `/api/gpu/pref` · `/api/gpu/restore-prefs` · `/api/sensor` · `/api/bios` · `/api/config/reset` · `/api/baseline/restore`
 
 ---
 

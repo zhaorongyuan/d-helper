@@ -20,6 +20,9 @@ pub struct HardwareBaseline {
     pub gpu_enabled: bool,
     pub motion_sensor_enabled: bool,
     pub safe_bios_attrs: BTreeMap<String, String>,
+    /// Original snapshot of `HKCU\Software\Microsoft\DirectX\UserGpuPreferences` captured before edits.
+    #[serde(default)]
+    pub gpu_prefs_backup: Option<BTreeMap<String, String>>,
 }
 
 impl HardwareBaseline {
@@ -120,6 +123,7 @@ mod tests {
             gpu_enabled: true,
             motion_sensor_enabled: true,
             safe_bios_attrs: attrs,
+            gpu_prefs_backup: None,
         };
         let json = serde_json::to_string(&b).unwrap();
         let parsed: HardwareBaseline = serde_json::from_str(&json).unwrap();

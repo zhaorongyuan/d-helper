@@ -1,3 +1,4 @@
+mod actions;
 pub mod osd;
 pub mod render;
 pub mod tray;
@@ -5,6 +6,7 @@ pub mod views;
 
 use crate::domain::baseline::HardwareBaseline;
 use crate::domain::capabilities::{DeviceCapabilities, SystemIdentity};
+use crate::domain::gpu::{GpuAppGroup, GpuPrefRule};
 use crate::domain::i18n::{thermal_name, Lang};
 use crate::domain::model_profile::ModelProfile;
 use crate::domain::types::{
@@ -14,10 +16,9 @@ use crate::domain::types::{
 use crate::hal::{dell_wmi, wmi_client::ComGuard};
 use crate::interfaces::http_api;
 use crate::service::controller::HardwareController;
-use crate::service::worker::{UiWorker, WorkerCmd, WorkerEvent};
+use crate::service::worker::{UiWorker, WorkerCmd};
 use crate::ui::render::{apply_win11_dwm_style, resolve_dark_mode, RenderSurface};
-use crate::ui::tray::TrayAction;
-use crate::ui::views::{paint_panel, ModalKind, Tab, ViewSnapshot};
+use crate::ui::views::{paint_panel, GpuModalTab, ModalKind, Tab, ViewSnapshot};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -68,35 +69,41 @@ const PANEL_DIP_W: f32 = 416.0;
 const PANEL_DIP_H: f32 = 626.0;
 
 #[allow(dead_code)]
-struct UiApp {
-    hwnd: HWND,
-    hicon: HICON,
-    visible: bool,
-    tab: Tab,
-    tuning_mode: ThermalMode,
-    auto_edit_ac: bool,
-    expert_unlocked: bool,
-    expert_loading: bool,
-    modal: ModalKind,
-    expert_scroll: usize,
-    ctrl: HardwareController,
-    worker: UiWorker,
-    stop_flag: Arc<AtomicBool>,
-    identity: SystemIdentity,
-    profile: ModelProfile,
-    caps: DeviceCapabilities,
-    status: FullStatusSnapshot,
-    baseline: Option<HardwareBaseline>,
-    nvram: UefiNvramInfo,
-    services: Vec<ServiceInfo>,
-    bios_all: Vec<BiosAttrWithRisk>,
-    toast_msg: String,
-    dragging_slider: Option<String>,
-    hover_id: Option<String>,
-    pressed_id: Option<String>,
-    last_show_at: Instant,
-    last_blur_hide_at: Instant,
-    surface: RenderSurface,
+pub(super) struct UiApp {
+    pub(super) hwnd: HWND,
+    pub(super) hicon: HICON,
+    pub(super) visible: bool,
+    pub(super) tab: Tab,
+    pub(super) tuning_mode: ThermalMode,
+    pub(super) auto_edit_ac: bool,
+    pub(super) expert_unlocked: bool,
+    pub(super) expert_loading: bool,
+    pub(super) gpu_modal_tab: GpuModalTab,
+    pub(super) gpu_apps_scroll: usize,
+    pub(super) gpu_apps_loading: bool,
+    pub(super) gpu_backup_count: Option<usize>,
+    pub(super) modal: ModalKind,
+    pub(super) expert_scroll: usize,
+    pub(super) ctrl: HardwareController,
+    pub(super) worker: UiWorker,
+    pub(super) stop_flag: Arc<AtomicBool>,
+    pub(super) identity: SystemIdentity,
+    pub(super) profile: ModelProfile,
+    pub(super) caps: DeviceCapabilities,
+    pub(super) status: FullStatusSnapshot,
+    pub(super) baseline: Option<HardwareBaseline>,
+    pub(super) nvram: UefiNvramInfo,
+    pub(super) services: Vec<ServiceInfo>,
+    pub(super) bios_all: Vec<BiosAttrWithRisk>,
+    pub(super) gpu_apps: Vec<GpuAppGroup>,
+    pub(super) gpu_rules: Vec<GpuPrefRule>,
+    pub(super) toast_msg: String,
+    pub(super) dragging_slider: Option<String>,
+    pub(super) hover_id: Option<String>,
+    pub(super) pressed_id: Option<String>,
+    pub(super) last_show_at: Instant,
+    pub(super) last_blur_hide_at: Instant,
+    pub(super) surface: RenderSurface,
 }
 
 thread_local! {
@@ -179,15 +186,12 @@ pub fn run_tray_gui(ctrl: HardwareController, start_visible: bool) -> Result<(),
             }
             return Ok(());
         }
-        // Keep handle alive until process exit
         let _keep_alive = h_mutex;
         let res = run_tray_gui_inner(ctrl, start_visible);
         unsafe {
             let _ = CloseHandle(_keep_alive);
         }
         if res.is_ok() {
-            // Instant, crash-free exit after all GUI, COM, tray, and hotkey handles are cleanly released
-            // (prevents detached WMI/HTTP background threads from racing with CRT/ntdll teardown).
             std::process::exit(0);
         }
         return res;
@@ -234,7 +238,6 @@ fn run_tray_gui_inner(ctrl: HardwareController, start_visible: bool) -> Result<(
         .map_err(|e| format!("CreateWindowExW failed: {e}"))?;
 
         apply_win11_dwm_style(hwnd, is_dark);
-        // Allow non-elevated second-instance launches and Explorer TaskbarCreated broadcasts through UIPI
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_SHOW_EXISTING, MSGFLT_ALLOW, None);
         let tb_msg = RegisterWindowMessageW(w!("TaskbarCreated"));
         WM_TASKBAR_CREATED.store(tb_msg, Ordering::SeqCst);
@@ -245,7 +248,6 @@ fn run_tray_gui_inner(ctrl: HardwareController, start_visible: bool) -> Result<(
         let surface = RenderSurface::new_software(hwnd, PANEL_DIP_W as u32, PANEL_DIP_H as u32, is_dark)?;
         let hicon = tray::create_tray_icon();
         if !tray::add_tray_icon(hwnd, hicon, WM_TRAY, "D-Helper · Dell Control Center") {
-            // Explorer tray may still be initializing during logon autostart; retry every 2s until added
             let _ = SetTimer(hwnd, TIMER_TRAY_RETRY, 2000, None);
         }
 
@@ -257,12 +259,12 @@ fn run_tray_gui_inner(ctrl: HardwareController, start_visible: bool) -> Result<(
             let _ = RegisterHotKey(hwnd, HK_TOGGLE_FULL, mods, b'B' as u32);
         }
 
-        // Zero-block startup! Capture first-run baseline & telemetry off the UI thread.
         let status = initial_placeholder_status(&ctrl);
         let identity = ctrl.system_identity();
         let profile = ctrl.model_profile();
         let caps = ctrl.derive_capabilities(&status);
         let baseline = ctrl.load_baseline();
+        let gpu_backup_count = ctrl.gpu_prefs_backup_count();
         let nvram = ctrl.read_nvram();
         let hwnd_raw = hwnd.0 as isize;
 
@@ -279,7 +281,6 @@ fn run_tray_gui_inner(ctrl: HardwareController, start_visible: bool) -> Result<(
         worker.send(WorkerCmd::RefreshStatus);
         worker.send(WorkerCmd::LoadServices);
 
-        // Background Dell BIOSEvent listener (physical Fn+T Smart Memory OSD!)
         let stop_bios = stop_flag.clone();
         std::thread::spawn(move || {
             dell_wmi::run_bios_event_listener(stop_bios, move |ev| {
@@ -295,7 +296,6 @@ fn run_tray_gui_inner(ctrl: HardwareController, start_visible: bool) -> Result<(
             });
         });
 
-        // Optional local HTTP JSON API server sharing the exact same HardwareController
         if cfg_snap.api.enabled {
             http_api::start_http_api(
                 cfg_snap.api.bind,
@@ -317,6 +317,10 @@ fn run_tray_gui_inner(ctrl: HardwareController, start_visible: bool) -> Result<(
             auto_edit_ac: false,
             expert_unlocked: false,
             expert_loading: false,
+            gpu_modal_tab: GpuModalTab::Discrete,
+            gpu_apps_scroll: 0,
+            gpu_apps_loading: false,
+            gpu_backup_count,
             modal: ModalKind::None,
             expert_scroll: 0,
             ctrl,
@@ -330,6 +334,8 @@ fn run_tray_gui_inner(ctrl: HardwareController, start_visible: bool) -> Result<(
             nvram,
             services: Vec::new(),
             bios_all: Vec::new(),
+            gpu_apps: Vec::new(),
+            gpu_rules: Vec::new(),
             toast_msg: String::new(),
             dragging_slider: None,
             hover_id: None,
@@ -358,7 +364,6 @@ fn run_tray_gui_inner(ctrl: HardwareController, start_visible: bool) -> Result<(
         let _ = UnregisterHotKey(hwnd, HK_TOGGLE_REFRESH);
         let _ = UnregisterHotKey(hwnd, HK_TOGGLE_FULL);
         tray::remove_tray_icon(hwnd);
-        // Release all Direct2D/DirectWrite COM objects stored in TLS BEFORE DestroyWindow & CoUninitialize()!
         APP.with(|c| {
             *c.borrow_mut() = None;
         });
@@ -369,15 +374,15 @@ fn run_tray_gui_inner(ctrl: HardwareController, start_visible: bool) -> Result<(
 }
 
 impl UiApp {
-    fn dpi_scale(&self) -> f32 {
+    pub(super) fn dpi_scale(&self) -> f32 {
         unsafe { GetDpiForWindow(self.hwnd).max(96) as f32 / 96.0 }
     }
 
-    fn lang(&self) -> Lang {
+    pub(super) fn lang(&self) -> Lang {
         self.ctrl.current_lang()
     }
 
-    fn sync_theme(&mut self) {
+    pub(super) fn sync_theme(&mut self) {
         let pref = self.ctrl.config_snapshot().ui.theme;
         let is_dark = resolve_dark_mode(&pref);
         self.surface.set_dark(is_dark);
@@ -386,14 +391,13 @@ impl UiApp {
         }
     }
 
-    fn invalidate(&self) {
+    pub(super) fn invalidate(&self) {
         unsafe {
             let _ = InvalidateRect(self.hwnd, None, false);
         }
     }
 
-    /// Instantaneous (<2ms) panel show — zero synchronous WMI on UI thread!
-    fn show_panel(&mut self) {
+    pub(super) fn show_panel(&mut self) {
         self.sync_theme();
         self.last_show_at = Instant::now();
         unsafe {
@@ -425,7 +429,7 @@ impl UiApp {
         self.invalidate();
     }
 
-    fn hide_panel(&mut self, from_blur: bool) {
+    pub(super) fn hide_panel(&mut self, from_blur: bool) {
         self.visible = false;
         if from_blur {
             self.last_blur_hide_at = Instant::now();
@@ -441,7 +445,7 @@ impl UiApp {
         }
     }
 
-    fn request_quit(&mut self) {
+    pub(super) fn request_quit(&mut self) {
         self.visible = false;
         self.stop_flag.store(true, Ordering::SeqCst);
         self.worker.set_visible(false);
@@ -454,7 +458,7 @@ impl UiApp {
         }
     }
 
-    fn toggle_panel(&mut self) {
+    pub(super) fn toggle_panel(&mut self) {
         if self.visible {
             self.hide_panel(false);
         } else if self.last_blur_hide_at.elapsed() >= Duration::from_millis(300) {
@@ -462,81 +466,7 @@ impl UiApp {
         }
     }
 
-    fn drain_worker_events(&mut self) {
-        let evs = self.worker.drain_events();
-        if evs.is_empty() {
-            return;
-        }
-        let mut need_repaint = false;
-        for ev in evs {
-            match ev {
-                WorkerEvent::StatusUpdated(mut st) => {
-                    if let Some(ref sid) = self.dragging_slider {
-                        match sid.as_str() {
-                            "sl_brightness" => st.brightness = self.status.brightness,
-                            "sl_charge_start" | "sl_charge_stop" => {
-                                st.charge_start = self.status.charge_start;
-                                st.charge_stop = self.status.charge_stop;
-                            }
-                            _ => {}
-                        }
-                    }
-                    self.status = st;
-                    self.caps = self.ctrl.derive_capabilities(&self.status);
-                    self.sync_theme();
-                    self.sync_tray_tip();
-                    need_repaint = true;
-                }
-                WorkerEvent::GpuUpdated(gpu, msg) => {
-                    self.status.gpu = gpu;
-                    self.toast_msg = msg;
-                    self.sync_tray_tip();
-                    need_repaint = true;
-                }
-                WorkerEvent::SensorUpdated(sens, msg) => {
-                    self.status.motion_sensor = sens;
-                    self.toast_msg = msg;
-                    need_repaint = true;
-                }
-                WorkerEvent::ServicesLoaded(svcs) => {
-                    self.services = svcs;
-                    need_repaint = true;
-                }
-                WorkerEvent::BiosAttrsLoaded(res) => {
-                    self.expert_loading = false;
-                    let en = self.lang().is_en();
-                    match res {
-                        Ok(list) => {
-                            self.toast_msg = if en {
-                                format!("Loaded {} BIOS attributes", list.len())
-                            } else {
-                                format!("已读取 {} 项主板 BIOS 属性", list.len())
-                            };
-                            self.bios_all = list;
-                        }
-                        Err(e) => self.toast_msg = e,
-                    }
-                    need_repaint = true;
-                }
-                WorkerEvent::BaselineLoaded(b) => {
-                    self.baseline = b;
-                    need_repaint = true;
-                }
-                WorkerEvent::Toast(msg) => {
-                    self.toast_msg = msg;
-                    need_repaint = true;
-                }
-                WorkerEvent::Osd { text, accent } => {
-                    self.pop_osd(&text, accent);
-                }
-            }
-        }
-        if need_repaint && self.visible {
-            self.invalidate();
-        }
-    }
-
-    fn sync_tray_tip(&self) {
+    pub(super) fn sync_tray_tip(&self) {
         let fan_txt = self
             .status
             .fans
@@ -560,542 +490,11 @@ impl UiApp {
         }
     }
 
-    fn pop_osd(&self, text: &str, accent: (f32, f32, f32)) {
+    pub(super) fn pop_osd(&self, text: &str, accent: (f32, f32, f32)) {
         let cfg = self.ctrl.config_snapshot();
         if cfg.osd.enabled {
             let is_dark = resolve_dark_mode(&cfg.ui.theme);
             osd::show_osd(text, accent, cfg.osd.duration_ms, cfg.osd.opacity, is_dark);
-        }
-    }
-
-    fn apply_slider_at(&mut self, id: &str, lx: f32) {
-        let Some(sl) = self.surface.sliders.iter().find(|s| s.id == id).cloned() else {
-            return;
-        };
-        let t = ((lx - sl.rect.left) / (sl.rect.right - sl.rect.left).max(1.0)).clamp(0.0, 1.0);
-        let val = sl.min + t * (sl.max - sl.min);
-        let mode_key = self.tuning_mode.key();
-        let edit_ac = self.auto_edit_ac;
-        match id {
-            "sl_brightness" => {
-                let pct = (val.round() as u8).clamp(5, 100);
-                if self.status.brightness != pct {
-                    self.status.brightness = pct;
-                    self.worker.set_brightness_coalesced(pct);
-                    self.invalidate();
-                }
-                return;
-            }
-            "sl_auto_brightness" => {
-                let pct = ((val / 5.0).round() as u8 * 5).clamp(10, 100);
-                self.ctrl.mutate_config_in_memory(|c| {
-                    let rule = if edit_ac { &mut c.ac_auto } else { &mut c.dc_auto };
-                    rule.set_brightness = true;
-                    rule.brightness = pct;
-                });
-            }
-            "sl_charge_start" => {
-                let st = ((val / 5.0).round() as u32 * 5).clamp(50, 95);
-                let stop = self.status.charge_stop.max(st + 5).min(100);
-                self.status.charge_start = st;
-                self.status.charge_stop = stop;
-            }
-            "sl_charge_stop" => {
-                let sp = ((val / 5.0).round() as u32 * 5).clamp(55, 100);
-                let start = self.status.charge_start.min(sp.saturating_sub(5)).max(50);
-                self.status.charge_start = start;
-                self.status.charge_stop = sp;
-            }
-            "sl_epp" => {
-                let epp = ((val / 5.0).round() as u32 * 5).clamp(0, 100);
-                self.ctrl.mutate_config_in_memory(|c| {
-                    if let Some(p) = c.thermal_profiles.get_mut(mode_key) {
-                        p.epp = epp;
-                    }
-                });
-            }
-            "sl_emax" => {
-                let mhz = ((val / 200.0).round() as u32 * 200).min(3600);
-                self.ctrl.mutate_config_in_memory(|c| {
-                    if let Some(p) = c.thermal_profiles.get_mut(mode_key) {
-                        p.e_max_mhz = mhz;
-                    }
-                });
-            }
-            "sl_pmax" => {
-                let mhz = ((val / 200.0).round() as u32 * 200).min(4800);
-                self.ctrl.mutate_config_in_memory(|c| {
-                    if let Some(p) = c.thermal_profiles.get_mut(mode_key) {
-                        p.p_max_mhz = mhz;
-                    }
-                });
-            }
-            _ => {}
-        }
-        self.invalidate();
-    }
-
-    fn commit_slider(&mut self, id: &str) {
-        let en = self.lang().is_en();
-        match id {
-            "sl_charge_start" | "sl_charge_stop" => {
-                let st = self.status.charge_start;
-                let sp = self.status.charge_stop;
-                self.status.charge_mode = "Custom".into();
-                self.toast_msg = if en {
-                    format!("Applying charge limit {st}% ~ {sp}%...")
-                } else {
-                    format!("正在写入充电阈值 {st}% ~ {sp}%...")
-                };
-                self.worker.send(WorkerCmd::SetChargeCustom(st, sp));
-            }
-            "sl_epp" | "sl_emax" | "sl_pmax" | "sl_auto_brightness" => {
-                let _ = self.ctrl.save_config();
-                self.toast_msg = if en {
-                    "Saved to config.json".into()
-                } else {
-                    "已自动保存至 config.json".into()
-                };
-            }
-            _ => {}
-        }
-        self.invalidate();
-    }
-
-    fn handle_click(&mut self, id: &str) {
-        let en = self.lang().is_en();
-        let on_ac = self.status.battery.as_ref().map(|b| b.power_online).unwrap_or(true);
-        let edit_ac = self.auto_edit_ac;
-        match id {
-            "tab_main" => self.tab = Tab::Main,
-            "tab_tuning" => self.tab = Tab::Tuning,
-            "tab_auto" => self.tab = Tab::Auto,
-            "tab_extra" => {
-                self.tab = Tab::Extra;
-                self.worker.send(WorkerCmd::LoadServices);
-                self.worker.send(WorkerCmd::RefreshBaselineInfo);
-            }
-            // Modal Open / Cancel / Confirm
-            "btn_expert_bios" => self.modal = ModalKind::ExpertBios,
-            "btn_reset_cfg" => self.modal = ModalKind::ResetConfig,
-            "btn_restore_base" => {
-                self.baseline = self.ctrl.load_baseline();
-                self.modal = ModalKind::RestoreBaseline;
-            }
-            "modal_cancel" => self.modal = ModalKind::None,
-            "modal_expert_confirm" => {
-                self.modal = ModalKind::None;
-                self.expert_unlocked = true;
-                self.tab = Tab::ExpertBios;
-                if self.bios_all.is_empty() && !self.expert_loading {
-                    self.expert_loading = true;
-                    self.toast_msg = if en {
-                        "Loading 100+ BIOS attributes in background...".into()
-                    } else {
-                        "正在后台枚举主板全部 BIOS 属性...".into()
-                    };
-                    self.worker.send(WorkerCmd::LoadAllBiosAttrs);
-                }
-            }
-            "modal_reset_cfg_confirm" => {
-                self.modal = ModalKind::None;
-                self.toast_msg = if en {
-                    "Resetting config.json...".into()
-                } else {
-                    "正在恢复软件默认配置...".into()
-                };
-                self.worker.send(WorkerCmd::ResetConfig);
-            }
-            "modal_restore_base_confirm" => {
-                self.modal = ModalKind::None;
-                self.toast_msg = if en {
-                    "Restoring all pre-modification hardware states...".into()
-                } else {
-                    "正在一键还原未修改前的所有硬件与系统状态...".into()
-                };
-                self.worker.send(WorkerCmd::RestoreBaseline);
-            }
-
-            // Main Tab
-            "th_quiet" | "th_cool" | "th_optimized" | "th_ultra" => {
-                let m = match id {
-                    "th_quiet" => ThermalMode::Quiet,
-                    "th_cool" => ThermalMode::Cool,
-                    "th_optimized" => ThermalMode::Optimized,
-                    _ => ThermalMode::Ultra,
-                };
-                self.status.thermal_mode = m.key().into();
-                self.status.thermal_zh = m.zh_name().into();
-                let show_osd = self.ctrl.config_snapshot().osd.show_on_mode_change;
-                self.worker.send(WorkerCmd::SetThermal {
-                    mode: m,
-                    on_ac,
-                    show_osd,
-                });
-            }
-            "gpu_d3" => self.worker.send(WorkerCmd::SetGpuD3Sleep),
-            "gpu_eco" => self.worker.send(WorkerCmd::SetGpuEco(true)),
-            "gpu_std" => self.worker.send(WorkerCmd::SetGpuEco(false)),
-            "gpu_opt" => {
-                self.ctrl.enable_gpu_auto_optimized();
-                self.toast_msg = if en {
-                    "GPU Auto-Optimize: D3 Sleep (0W) on Battery / Standard on AC".into()
-                } else {
-                    "已开启显卡自动优化 (拔电 D3 休眠 0W / 插电混合)".into()
-                };
-            }
-            "gpu_kill" => self.worker.send(WorkerCmd::KillGpuApps),
-            "hz_low" => {
-                let target = self.caps.refresh_low_hz;
-                if let Some(d) = self.status.display.as_mut() {
-                    d.refresh_hz = target;
-                }
-                self.worker.send(WorkerCmd::SetRefresh(target));
-            }
-            "hz_high" => {
-                let target = self.caps.refresh_high_hz;
-                if let Some(d) = self.status.display.as_mut() {
-                    d.refresh_hz = target;
-                }
-                self.worker.send(WorkerCmd::SetRefresh(target));
-            }
-            "hz_auto" => {
-                let low = self.caps.refresh_low_hz;
-                let high = self.caps.refresh_high_hz;
-                let enabled = self.ctrl.update_config(|c| {
-                    c.ui.refresh_auto = !c.ui.refresh_auto;
-                    c.ac_auto.set_refresh = c.ui.refresh_auto;
-                    c.ac_auto.refresh_hz = high;
-                    c.dc_auto.set_refresh = c.ui.refresh_auto;
-                    c.dc_auto.refresh_hz = low;
-                    c.ui.refresh_auto
-                });
-                self.toast_msg = if enabled {
-                    if en {
-                        format!("Auto Refresh ON (AC {high}Hz / DC {low}Hz)")
-                    } else {
-                        format!("已开启自动刷新率 (插电 {high}Hz / 拔电 {low}Hz)")
-                    }
-                } else if en {
-                    "Auto Refresh OFF".into()
-                } else {
-                    "已关闭自动刷新率".into()
-                };
-            }
-            "btn_screen_off" => {
-                self.hide_panel(false);
-                self.ctrl.turn_off_display();
-                return;
-            }
-            "chg_custom" => {
-                let b = self.ctrl.config_snapshot().battery;
-                self.status.charge_mode = "Custom".into();
-                self.worker.send(WorkerCmd::SetChargeCustom(b.custom_start, b.custom_stop));
-            }
-            "chg_full" => {
-                self.status.charge_mode = "Standard".into();
-                self.worker.send(WorkerCmd::SetChargeTempFull);
-            }
-            "chg_express" => {
-                self.status.charge_mode = "Express".into();
-                self.worker.send(WorkerCmd::SetChargeExpress);
-            }
-            "kbd_off" | "kbd_dim" | "kbd_bright" => {
-                let lv = &id[4..];
-                self.status.kbd_backlight = match lv {
-                    "off" => "Disabled",
-                    "dim" => "Dim",
-                    _ => "Bright",
-                }
-                .into();
-                self.worker.send(WorkerCmd::SetKbd(lv.to_string()));
-            }
-            "btn_sensor_toggle" => {
-                let target = !self.status.motion_sensor.enabled;
-                self.status.motion_sensor.enabled = target;
-                self.worker.send(WorkerCmd::SetMotionSensor(target));
-            }
-            "btn_autostart" => {
-                let install = !self.status.autostart;
-                self.status.autostart = install;
-                self.worker.send(WorkerCmd::SetAutostart(install));
-            }
-            "btn_quit" => {
-                self.request_quit();
-                return;
-            }
-
-            // Tuning Tab
-            "tune_quiet" => self.tuning_mode = ThermalMode::Quiet,
-            "tune_cool" => self.tuning_mode = ThermalMode::Cool,
-            "tune_optimized" => self.tuning_mode = ThermalMode::Optimized,
-            "tune_ultra" => self.tuning_mode = ThermalMode::Ultra,
-            "tune_toggle_cpu" => {
-                let key = self.tuning_mode.key();
-                self.ctrl.update_config(|c| {
-                    if let Some(p) = c.thermal_profiles.get_mut(key) {
-                        p.apply_cpu_tuning = !p.apply_cpu_tuning;
-                    }
-                });
-            }
-            "tune_cycle_overlay" => {
-                let key = self.tuning_mode.key();
-                self.ctrl.update_config(|c| {
-                    if let Some(p) = c.thermal_profiles.get_mut(key) {
-                        p.overlay = match p.overlay.as_str() {
-                            "none" => "efficiency",
-                            "efficiency" => "balanced",
-                            "balanced" => "performance",
-                            _ => "none",
-                        }
-                        .into();
-                    }
-                });
-            }
-            "tune_cycle_boost" => {
-                let key = self.tuning_mode.key();
-                self.ctrl.update_config(|c| {
-                    if let Some(p) = c.thermal_profiles.get_mut(key) {
-                        p.turbo_boost = match p.turbo_boost {
-                            0 => 2,
-                            2 => 3,
-                            3 => 1,
-                            _ => 0,
-                        };
-                    }
-                });
-            }
-            "tune_cycle_sched" => {
-                let key = self.tuning_mode.key();
-                self.ctrl.update_config(|c| {
-                    if let Some(p) = c.thermal_profiles.get_mut(key) {
-                        p.sched_policy = match p.sched_policy {
-                            5 => 4,
-                            4 => 3,
-                            _ => 5,
-                        };
-                    }
-                });
-            }
-            "tune_apply_p4" => self.worker.send(WorkerCmd::ApplyP4),
-            "tune_apply_p0" => self.worker.send(WorkerCmd::ApplyP0),
-            "tune_apply_now" => {
-                let m = self.tuning_mode;
-                self.status.thermal_mode = m.key().into();
-                self.worker.send(WorkerCmd::SetThermal {
-                    mode: m,
-                    on_ac,
-                    show_osd: false,
-                });
-            }
-
-            // Power Automation Editor Tab (AC / DC rules with explicit Unchanged option!)
-            "auto_sel_dc" => self.auto_edit_ac = false,
-            "auto_sel_ac" => self.auto_edit_ac = true,
-            "auto_toggle_enabled" => {
-                self.ctrl.update_config(|c| {
-                    let r = if edit_ac { &mut c.ac_auto } else { &mut c.dc_auto };
-                    r.enabled = !r.enabled;
-                });
-            }
-            "auto_cycle_thermal" => {
-                self.ctrl.update_config(|c| {
-                    let r = if edit_ac { &mut c.ac_auto } else { &mut c.dc_auto };
-                    if !r.set_thermal {
-                        r.set_thermal = true;
-                        r.thermal_mode = "quiet".into();
-                    } else {
-                        match r.thermal_mode.as_str() {
-                            "quiet" => r.thermal_mode = "cool".into(),
-                            "cool" => r.thermal_mode = "optimized".into(),
-                            "optimized" => r.thermal_mode = "ultra".into(),
-                            _ => r.set_thermal = false,
-                        }
-                    }
-                });
-            }
-            "auto_cycle_refresh" => {
-                if !self.caps.has_multi_refresh {
-                    return;
-                }
-                let mut rates: Vec<u32> = self
-                    .status
-                    .display
-                    .as_ref()
-                    .map(|d| d.supported_rates.iter().copied().filter(|&r| r >= 60).collect())
-                    .unwrap_or_else(|| vec![self.caps.refresh_low_hz, self.caps.refresh_high_hz]);
-                if rates.is_empty() {
-                    rates = vec![self.caps.refresh_low_hz, self.caps.refresh_high_hz];
-                }
-                self.ctrl.update_config(|c| {
-                    let r = if edit_ac { &mut c.ac_auto } else { &mut c.dc_auto };
-                    if !r.set_refresh {
-                        r.set_refresh = true;
-                        r.refresh_hz = rates[0];
-                    } else if let Some(pos) = rates.iter().position(|&x| x == r.refresh_hz) {
-                        if pos + 1 < rates.len() {
-                            r.refresh_hz = rates[pos + 1];
-                        } else {
-                            r.set_refresh = false;
-                        }
-                    } else {
-                        r.refresh_hz = rates[0];
-                    }
-                });
-            }
-            "auto_cycle_gpu" => {
-                if !self.caps.has_dgpu {
-                    return;
-                }
-                self.ctrl.update_config(|c| {
-                    let r = if edit_ac { &mut c.ac_auto } else { &mut c.dc_auto };
-                    if !r.set_gpu_mode {
-                        r.set_gpu_mode = true;
-                        r.gpu_mode = "d3_sleep".into();
-                    } else {
-                        match r.gpu_mode.as_str() {
-                            "d3_sleep" => r.gpu_mode = "kill_apps".into(),
-                            "kill_apps" => r.gpu_mode = "standard".into(),
-                            "standard" => r.gpu_mode = "eco".into(),
-                            _ => r.set_gpu_mode = false,
-                        }
-                    }
-                });
-            }
-            "auto_cycle_cpu" => {
-                self.ctrl.update_config(|c| {
-                    let r = if edit_ac { &mut c.ac_auto } else { &mut c.dc_auto };
-                    r.cpu_preset = match r.cpu_preset.as_str() {
-                        "none" => "p4",
-                        "p4" => "p0",
-                        _ => "none",
-                    }
-                    .into();
-                });
-            }
-            "auto_cycle_kbd" => {
-                self.ctrl.update_config(|c| {
-                    let r = if edit_ac { &mut c.ac_auto } else { &mut c.dc_auto };
-                    if !r.set_kbd_timeout {
-                        r.set_kbd_timeout = true;
-                        r.kbd_timeout = "10s".into();
-                    } else {
-                        match r.kbd_timeout.as_str() {
-                            "10s" => r.kbd_timeout = "30s".into(),
-                            "30s" => r.kbd_timeout = "1m".into(),
-                            "1m" => r.kbd_timeout = "5m".into(),
-                            "5m" => r.kbd_timeout = "Never".into(),
-                            _ => r.set_kbd_timeout = false,
-                        }
-                    }
-                });
-            }
-            "auto_toggle_brightness" => {
-                self.ctrl.update_config(|c| {
-                    let r = if edit_ac { &mut c.ac_auto } else { &mut c.dc_auto };
-                    r.set_brightness = !r.set_brightness;
-                });
-            }
-            "auto_apply_now" => {
-                self.worker.send(WorkerCmd::ApplyAutoPreset(edit_ac));
-            }
-
-            // Settings / Extra Tab
-            "ext_cycle_theme" => {
-                let next = self.ctrl.update_config(|c| {
-                    c.ui.theme = match c.ui.theme.as_str() {
-                        "system" => "dark",
-                        "dark" => "light",
-                        _ => "system",
-                    }
-                    .into();
-                    c.ui.theme.clone()
-                });
-                self.sync_theme();
-                self.toast_msg = if en {
-                    format!("Theme switched to: {next}")
-                } else {
-                    format!("外观主题已切换: {next}")
-                };
-            }
-            "ext_cycle_lang" => {
-                let next = self.ctrl.update_config(|c| {
-                    c.ui.language = match c.ui.language.as_str() {
-                        "auto" => "zh",
-                        "zh" => "en",
-                        _ => "auto",
-                    }
-                    .into();
-                    c.ui.language.clone()
-                });
-                self.sync_tray_tip();
-                self.toast_msg = if self.lang().is_en() {
-                    format!("Language set to: {next}")
-                } else {
-                    format!("界面语言已切换: {next}")
-                };
-            }
-            "ext_toggle_fnt_mem" => {
-                self.ctrl.update_config(|c| {
-                    c.osd.fnt_restore_previous = !c.osd.fnt_restore_previous;
-                });
-            }
-            "ext_toggle_osd" => {
-                self.ctrl.update_config(|c| c.osd.enabled = !c.osd.enabled);
-            }
-            "ext_toggle_api" => {
-                self.ctrl.update_config(|c| c.api.enabled = !c.api.enabled);
-                self.toast_msg = if en {
-                    "HTTP API toggle saved (restart app to apply)".into()
-                } else {
-                    "HTTP API 开关已保存（重启软件生效）".into()
-                };
-            }
-            "ext_toggle_blur" => {
-                self.ctrl.update_config(|c| c.ui.hide_on_blur = !c.ui.hide_on_blur);
-            }
-            "ext_bios_lid" | "ext_bios_wakeac" | "ext_bios_cam" | "ext_bios_mic" | "ext_bios_bt"
-            | "ext_bios_fnlock" => {
-                let attr = match id {
-                    "ext_bios_lid" => "PowerOnLidOpen",
-                    "ext_bios_wakeac" => "WakeOnAc",
-                    "ext_bios_cam" => "Camera",
-                    "ext_bios_mic" => "Microphone",
-                    "ext_bios_bt" => "BluetoothDevice",
-                    _ => "FnLock",
-                };
-                self.worker.send(WorkerCmd::ToggleSafeBios(attr.to_string()));
-            }
-            "exp_prev" => self.expert_scroll = self.expert_scroll.saturating_sub(10),
-            "exp_next" => {
-                if self.expert_scroll + 10 < self.bios_all.len() {
-                    self.expert_scroll += 10;
-                }
-            }
-            _ => {
-                if let Some(svc_name) = id.strip_prefix("svc_toggle_") {
-                    if let Some(s) = self.services.iter().find(|x| x.name == svc_name).cloned() {
-                        self.worker.send(WorkerCmd::ControlService {
-                            name: s.name,
-                            start: !s.running,
-                        });
-                    }
-                }
-            }
-        }
-        self.invalidate();
-    }
-
-    fn handle_tray_action(&mut self, action: TrayAction) {
-        match action {
-            TrayAction::ShowPanel => self.show_panel(),
-            TrayAction::ThermalQuiet => self.handle_click("th_quiet"),
-            TrayAction::ThermalCool => self.handle_click("th_cool"),
-            TrayAction::ThermalOptimized => self.handle_click("th_optimized"),
-            TrayAction::ThermalUltra => self.handle_click("th_ultra"),
-            TrayAction::RefreshLow => self.handle_click("hz_low"),
-            TrayAction::RefreshHigh => self.handle_click("hz_high"),
-            TrayAction::Quit => self.request_quit(),
         }
     }
 
@@ -1116,6 +515,10 @@ impl UiApp {
             auto_edit_ac: self.auto_edit_ac,
             expert_scroll: self.expert_scroll,
             expert_loading: self.expert_loading,
+            gpu_modal_tab: self.gpu_modal_tab,
+            gpu_apps_scroll: self.gpu_apps_scroll,
+            gpu_apps_loading: self.gpu_apps_loading,
+            gpu_backup_count: self.gpu_backup_count,
             modal: self.modal,
             identity: &self.identity,
             profile: &self.profile,
@@ -1126,6 +529,8 @@ impl UiApp {
             nvram: &self.nvram,
             services: &self.services,
             bios_all: &self.bios_all,
+            gpu_apps: &self.gpu_apps,
+            gpu_rules: &self.gpu_rules,
             toast_msg: &self.toast_msg,
             hover_id: self.hover_id.as_deref(),
             pressed_id: self.pressed_id.as_deref(),
@@ -1240,7 +645,6 @@ unsafe extern "system" fn main_wndproc(
             LRESULT(1)
         }
         WM_BIOS_EVT => {
-            // Smart Fn+T: Enter Ultra on 1st press, restore exact previous Quiet/Cool/Optimized mode on 2nd press!
             with_app(|a| match wparam.0 {
                 2 => a.worker.send(WorkerCmd::HandleFnT { ultra_on: true }),
                 1 => a.worker.send(WorkerCmd::HandleFnT { ultra_on: false }),
@@ -1440,7 +844,15 @@ unsafe extern "system" fn main_wndproc(
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
             with_app(|a| {
-                if a.tab == Tab::ExpertBios && a.modal == ModalKind::None {
+                if a.modal == ModalKind::GpuDispatch {
+                    let total = a.gpu_modal_item_count();
+                    if delta < 0 && a.gpu_apps_scroll + 6 < total {
+                        a.gpu_apps_scroll += 1;
+                    } else if delta > 0 {
+                        a.gpu_apps_scroll = a.gpu_apps_scroll.saturating_sub(1);
+                    }
+                    a.invalidate();
+                } else if a.tab == Tab::ExpertBios && a.modal == ModalKind::None {
                     if delta < 0 && a.expert_scroll + 4 < a.bios_all.len() {
                         a.expert_scroll += 4;
                     } else if delta > 0 {

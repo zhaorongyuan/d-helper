@@ -1,3 +1,4 @@
+use crate::domain::gpu::{GpuPreference, GpuProcessScope};
 use crate::domain::types::ThermalMode;
 use crate::hal::wmi_client::ComGuard;
 use crate::service::controller::HardwareController;
@@ -157,9 +158,65 @@ pub fn handle_http_request(
                 Err(e) => ("500 Internal Server Error", serde_json::json!({"error": e}).to_string()),
             }
         }
+        ("GET", "/api/gpu/apps") | ("GET", "/api/gpu/apps?scope=dgpu") => {
+            let apps = ctrl.scan_gpu_apps(GpuProcessScope::Discrete);
+            ("200 OK", serde_json::to_string_pretty(&apps).unwrap_or_default())
+        }
+        ("GET", "/api/gpu/apps?scope=igpu") => {
+            let apps = ctrl.scan_gpu_apps(GpuProcessScope::Integrated);
+            ("200 OK", serde_json::to_string_pretty(&apps).unwrap_or_default())
+        }
+        ("GET", "/api/gpu/apps?scope=all") => {
+            let apps = ctrl.scan_gpu_apps(GpuProcessScope::All);
+            ("200 OK", serde_json::to_string_pretty(&apps).unwrap_or_default())
+        }
+        ("GET", "/api/gpu/prefs") => {
+            let rules = ctrl.list_gpu_pref_rules();
+            let backup_count = ctrl.gpu_prefs_backup_count();
+            (
+                "200 OK",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "backup_count": backup_count,
+                    "rules": rules,
+                }))
+                .unwrap_or_default(),
+            )
+        }
+        ("POST", "/api/gpu/pref") => {
+            let target = json_body["target"].as_str().unwrap_or("");
+            let pref_s = json_body["preference"].as_str().unwrap_or("");
+            match GpuPreference::from_str_arg(pref_s) {
+                Some(pref) => match ctrl.set_app_gpu_preference(target, pref) {
+                    Ok(()) => (
+                        "200 OK",
+                        serde_json::json!({ "ok": true, "target": target, "preference": pref.key() })
+                            .to_string(),
+                    ),
+                    Err(e) => ("400 Bad Request", serde_json::json!({"error": e}).to_string()),
+                },
+                None => (
+                    "400 Bad Request",
+                    serde_json::json!({"error": "invalid preference (use auto|igpu|dgpu)"}).to_string(),
+                ),
+            }
+        }
+        ("POST", "/api/gpu/restore-prefs") => match ctrl.restore_gpu_prefs_registry() {
+            Ok((restored, removed)) => (
+                "200 OK",
+                serde_json::json!({"ok": true, "restored": restored, "removed": removed}).to_string(),
+            ),
+            Err(e) => ("404 Not Found", serde_json::json!({"error": e}).to_string()),
+        },
         ("POST", "/api/gpu") => {
             let action = json_body["action"].as_str().unwrap_or("status");
             match action {
+                "d3" | "d3_sleep" => match ctrl.enter_gpu_d3_sleep(false) {
+                    Ok((st, killed)) => {
+                        on_notify_ui(format!("显卡 D3 休眠 (已释放 {killed} 应用)"));
+                        ("200 OK", serde_json::json!({"ok": true, "killed": killed, "gpu": st}).to_string())
+                    }
+                    Err(e) => ("500 Internal Server Error", serde_json::json!({"error": e}).to_string()),
+                },
                 "eco" => match ctrl.set_gpu_eco(true, false) {
                     Ok(st) => {
                         on_notify_ui("显卡模式: Eco 纯核显".into());
@@ -213,8 +270,10 @@ pub fn handle_http_request(
                 "error": "unknown endpoint",
                 "endpoints": [
                     "GET /api/status", "GET /api/status?full=1", "GET /api/nvram", "GET /api/bios",
-                    "GET /api/services", "GET /api/config", "POST /api/thermal", "POST /api/charge",
-                    "POST /api/refresh", "POST /api/brightness", "POST /api/kbd", "POST /api/gpu",
+                    "GET /api/services", "GET /api/config", "GET /api/gpu/apps?scope=dgpu|igpu|all",
+                    "GET /api/gpu/prefs", "POST /api/gpu/pref", "POST /api/gpu/restore-prefs",
+                    "POST /api/thermal", "POST /api/charge", "POST /api/refresh",
+                    "POST /api/brightness", "POST /api/kbd", "POST /api/gpu",
                     "POST /api/sensor", "POST /api/bios"
                 ]
             })

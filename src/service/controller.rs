@@ -1,4 +1,3 @@
-use crate::domain::baseline::HardwareBaseline;
 use crate::domain::capabilities::{
     pick_refresh_bounds, short_gpu_name, DeviceCapabilities, ProbeReport, SystemIdentity,
 };
@@ -6,21 +5,12 @@ use crate::domain::config::AppConfig;
 use crate::domain::i18n::{thermal_name, Lang};
 use crate::domain::model_profile::ModelProfile;
 use crate::domain::types::{
-    is_dangerous_bios_attr, BiosAttrWithRisk, FanReading, FullStatusSnapshot, GpuAppEntry,
-    GpuStatus, SensorStatus, ServiceInfo, TempReading, ThermalMode, UefiNvramInfo,
+    is_dangerous_bios_attr, BiosAttrWithRisk, FanReading, FullStatusSnapshot, SensorStatus,
+    ServiceInfo, TempReading, ThermalMode, UefiNvramInfo,
 };
-use crate::hal::{dell_wmi, device, display, nvram, power, probe, wmi_client::ComGuard};
+use crate::hal::{dell_wmi, display, gpu_dispatch, nvram, pnp, power, probe, services, wmi_client::ComGuard};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-
-const BASELINE_SAFE_BIOS_ATTRS: &[&str] = &[
-    "PowerOnLidOpen",
-    "WakeOnAc",
-    "FnLock",
-    "Camera",
-    "Microphone",
-    "BluetoothDevice",
-];
 
 /// Single source of truth for all hardware operations, caching, config persistence, baseline restore,
 /// smart Fn+T memory toggle, and safety guards.
@@ -161,109 +151,8 @@ impl HardwareController {
         Ok(def)
     }
 
-    // ------------------------------------------------------------------------
-    // Pre-Modification Baseline Capture & Full Pre-Uninstall Restore
-    // ------------------------------------------------------------------------
-
-    pub fn load_baseline(&self) -> Option<HardwareBaseline> {
-        HardwareBaseline::load()
-    }
-
-    pub fn capture_baseline(&self) -> Result<HardwareBaseline, String> {
-        let st = self.status_full();
-        let safe_attrs = dell_wmi::bios_get_attrs_batch(BASELINE_SAFE_BIOS_ATTRS);
-        let b = HardwareBaseline {
-            captured_unix_secs: HardwareBaseline::now_unix_secs(),
-            thermal_mode: if st.thermal_mode == "unknown" {
-                "optimized".into()
-            } else {
-                st.thermal_mode
-            },
-            power_overlay: if st.power_overlay == "unknown" {
-                "balanced".into()
-            } else {
-                st.power_overlay
-            },
-            charge_mode: st.charge_mode,
-            charge_start: st.charge_start,
-            charge_stop: st.charge_stop,
-            refresh_hz: st.display.as_ref().map(|d| d.refresh_hz).unwrap_or(165),
-            brightness: st.brightness,
-            kbd_backlight: st.kbd_backlight,
-            gpu_enabled: st.gpu.enabled,
-            motion_sensor_enabled: st.motion_sensor.enabled,
-            safe_bios_attrs: safe_attrs,
-        };
-        b.save()?;
-        Ok(b)
-    }
-
-    /// Captures baseline.json automatically on first launch in background (never overwrites existing baseline!)
-    pub fn ensure_baseline_captured_async(&self) {
-        if HardwareBaseline::exists() {
-            return;
-        }
-        let me = self.clone();
-        std::thread::spawn(move || {
-            let _com = ComGuard::init();
-            let _ = me.capture_baseline();
-        });
-    }
-
-    /// Restores ALL hardware & OS settings back to the pre-modification baseline (safe pre-uninstall reset!)
-    pub fn restore_baseline(&self) -> Result<String, String> {
-        let b = HardwareBaseline::load().ok_or_else(|| -> String {
-            if self.current_lang().is_en() {
-                "No baseline.json found yet; please wait for initial capture or run `d-helper baseline capture`".to_string()
-            } else {
-                "尚未找到 baseline.json 基线快照，请等待后台抓拍完成或运行 d-helper baseline capture".to_string()
-            }
-        })?;
-
-        let mut notes = Vec::new();
-
-        if let Some(m) = ThermalMode::from_str(&b.thermal_mode) {
-            if self.set_thermal(m, false, None).is_ok() {
-                notes.push(format!("thermal={}", m.key()));
-            }
-        }
-        if !b.power_overlay.is_empty() && b.power_overlay != "unknown" {
-            let _ = power::set_power_overlay(&b.power_overlay);
-        }
-        let _ = power::apply_p0_dc_default();
-        notes.push("cpu=P0".into());
-
-        if b.charge_mode != "N/A" {
-            let _ = self.set_charge_mode(
-                &b.charge_mode,
-                Some(b.charge_start),
-                Some(b.charge_stop),
-            );
-            notes.push(format!("charge={}({}~{}%)", b.charge_mode, b.charge_start, b.charge_stop));
-        }
-        if b.refresh_hz >= 48 {
-            let _ = display::set_refresh_rate(b.refresh_hz);
-        }
-        let _ = dell_wmi::brightness_set(b.brightness);
-        if b.kbd_backlight != "Unknown" {
-            let _ = self.set_kbd_backlight(&b.kbd_backlight);
-        }
-        if self.get_gpu_status().present {
-            let _ = device::set_gpu_eco_mode(!b.gpu_enabled);
-        }
-        let sensor_quirk = self.model_profile().motion_sensor;
-        if device::get_motion_sensor_status_for(&sensor_quirk).present {
-            let _ = device::set_motion_sensor_enabled_for(&sensor_quirk, b.motion_sensor_enabled);
-        }
-        for (attr, val) in &b.safe_bios_attrs {
-            let _ = self.set_bios_attr_guarded(attr, val, false);
-        }
-        // Always remove D-Helper autostart task so uninstall leaves zero scheduled tasks behind
-        let _ = self.autostart_remove();
-        let _ = self.reset_config_to_defaults();
-
-        Ok(notes.join(", "))
-    }
+    // Baseline capture & restore live in `service/baseline_ops.rs`
+    // GPU power state & registry dispatch live in `service/gpu_service.rs`
 
     // ------------------------------------------------------------------------
     // Smart Fn+T Memory Engine (Press once -> Ultra; Press again -> Restore exact previous mode!)
@@ -401,9 +290,9 @@ impl HardwareController {
             None => ("unknown".into(), "未知".into(), 0, 0),
         };
         let display = display::get_display_info().ok();
-        let gpu = device::get_discrete_gpu_status();
+        let gpu = pnp::get_discrete_gpu_status();
         let sensor_quirk = self.model_profile().motion_sensor;
-        let motion_sensor = device::get_motion_sensor_status_for(&sensor_quirk);
+        let motion_sensor = pnp::get_motion_sensor_status_for(&sensor_quirk);
         let power_overlay = power::get_power_overlay();
 
         FullStatusSnapshot {
@@ -469,13 +358,13 @@ impl HardwareController {
                     let _ = self.enter_gpu_d3_sleep(false);
                 }
                 "eco" => {
-                    let _ = device::set_gpu_eco_mode(true);
+                    let _ = pnp::set_gpu_eco_mode(true);
                 }
                 "standard" => {
-                    let _ = device::set_gpu_eco_mode(false);
+                    let _ = pnp::set_gpu_eco_mode(false);
                 }
                 "kill_apps" => {
-                    let _ = device::kill_gpu_apps();
+                    let _ = gpu_dispatch::kill_all_dgpu_apps();
                 }
                 _ => {}
             }
@@ -633,75 +522,25 @@ impl HardwareController {
     }
 
     // ------------------------------------------------------------------------
-    // GPU, Motion Sensor & Watched Services
+    // Motion Sensor & Watched Services (GPU controls live in service/gpu_service.rs)
     // ------------------------------------------------------------------------
-
-    pub fn get_gpu_status(&self) -> GpuStatus {
-        device::get_discrete_gpu_status()
-    }
-
-    pub fn set_gpu_eco(&self, eco: bool, persist_pref: bool) -> Result<GpuStatus, String> {
-        let st = device::set_gpu_eco_mode(eco)?;
-        if persist_pref {
-            self.update_config(|c| {
-                c.ui.gpu_mode_pref = if eco { "eco" } else { "standard" }.into();
-            });
-        }
-        Ok(st)
-    }
-
-    /// True Dell Optimus 0W power-saving mode:
-    /// Keeps the dGPU driver loaded (re-enables if disabled!) so NVIDIA/AMD Optimus puts the chip into D3cold (0W),
-    /// and stops user apps holding the dGPU awake. (Disabling the PCIe device on Dell Optimus laptops unloads
-    /// nvlddmkm.sys and causes +15~20W unmanaged idle drain!)
-    pub fn enter_gpu_d3_sleep(&self, persist_pref: bool) -> Result<(GpuStatus, usize), String> {
-        let cur = device::get_discrete_gpu_status();
-        if cur.present && !cur.enabled {
-            let _ = device::set_gpu_eco_mode(false)?;
-        }
-        let killed = device::kill_gpu_apps();
-        if persist_pref {
-            self.update_config(|c| {
-                c.ui.gpu_mode_pref = "d3_sleep".into();
-            });
-        }
-        Ok((device::get_discrete_gpu_status(), killed.len()))
-    }
-
-    pub fn enable_gpu_auto_optimized(&self) {
-        self.update_config(|c| {
-            c.ui.gpu_mode_pref = "optimized".into();
-            c.dc_auto.set_gpu_mode = true;
-            c.dc_auto.gpu_mode = "d3_sleep".into();
-            c.ac_auto.set_gpu_mode = true;
-            c.ac_auto.gpu_mode = "standard".into();
-        });
-    }
-
-    pub fn list_gpu_apps(&self) -> Vec<GpuAppEntry> {
-        device::list_gpu_apps()
-    }
-
-    pub fn kill_gpu_apps(&self) -> Vec<GpuAppEntry> {
-        device::kill_gpu_apps()
-    }
 
     pub fn get_motion_sensor_status(&self) -> SensorStatus {
         let q = self.model_profile().motion_sensor;
-        device::get_motion_sensor_status_for(&q)
+        pnp::get_motion_sensor_status_for(&q)
     }
 
     pub fn set_motion_sensor_enabled(&self, enable: bool) -> Result<SensorStatus, String> {
         let q = self.model_profile().motion_sensor;
-        device::set_motion_sensor_enabled_for(&q, enable)
+        pnp::set_motion_sensor_enabled_for(&q, enable)
     }
 
     pub fn list_services(&self) -> Vec<ServiceInfo> {
-        device::list_watched_services()
+        services::list_watched_services()
     }
 
     pub fn control_service(&self, name: &str, start: bool) -> Result<(), String> {
-        device::control_service(name, start)
+        services::control_service(name, start)
     }
 
     // ------------------------------------------------------------------------

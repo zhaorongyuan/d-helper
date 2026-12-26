@@ -1,6 +1,6 @@
 use crate::domain::model_profile::MotionSensorQuirk;
-use crate::domain::types::{GpuAppEntry, GpuStatus, SensorStatus, ServiceInfo};
-use windows::core::{GUID, PCWSTR};
+use crate::domain::types::{GpuStatus, SensorStatus};
+use windows::core::PCWSTR;
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_Disable_DevNode, CM_Enable_DevNode, CM_Get_DevNode_Status, CM_Locate_DevNodeW,
     SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
@@ -12,17 +12,6 @@ use windows::Win32::Devices::Properties::{
     DEVPKEY_Device_Class, DEVPKEY_Device_DeviceDesc, DEVPKEY_Device_FriendlyName,
     DEVPKEY_Device_PowerData, DEVPROPTYPE,
 };
-use windows::Win32::Foundation::CloseHandle;
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, Process32FirstW, Process32NextW,
-    MODULEENTRY32W, PROCESSENTRY32W, TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32, TH32CS_SNAPPROCESS,
-};
-use windows::Win32::System::Services::{
-    CloseServiceHandle, ControlService, OpenSCManagerW, OpenServiceW, QueryServiceStatus,
-    StartServiceW, SC_MANAGER_CONNECT, SERVICE_CONTROL_STOP, SERVICE_QUERY_STATUS,
-    SERVICE_RUNNING, SERVICE_START, SERVICE_STATUS, SERVICE_STOP,
-};
-use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
 
 fn read_devprop_string(
     hdev: windows::Win32::Devices::DeviceAndDriverInstallation::HDEVINFO,
@@ -136,7 +125,6 @@ pub fn get_discrete_gpu_status() -> GpuStatus {
         if id_u.contains("PCI\\VEN_10DE") {
             return true;
         }
-        // Discrete AMD Radeon RX / Pro GPUs (skip integrated "Radeon(TM) Graphics" / "Radeon 780M")
         if id_u.contains("PCI\\VEN_1002")
             && (name_u.contains("RX ") || name_u.contains("RADEON PRO"))
         {
@@ -288,177 +276,4 @@ pub fn set_motion_sensor_enabled_for(
     set_devnode_enabled(&st.instance_id, enable)?;
     std::thread::sleep(std::time::Duration::from_millis(300));
     Ok(get_motion_sensor_status_for(quirk))
-}
-
-/// Only scans for GPU-using user apps when discrete GPU is actually AWAKE (D0) so we never wake a sleeping GPU!
-pub fn list_gpu_apps() -> Vec<GpuAppEntry> {
-    let st = get_discrete_gpu_status();
-    if !st.is_awake {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    let skip = [
-        "system",
-        "registry",
-        "dwm.exe",
-        "csrss.exe",
-        "explorer.exe",
-        "svchost.exe",
-        "d-helper.exe",
-    ];
-    unsafe {
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return out;
-        };
-        let mut pe = PROCESSENTRY32W {
-            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        if Process32FirstW(snap, &mut pe).is_ok() {
-            loop {
-                let name_len = pe
-                    .szExeFile
-                    .iter()
-                    .position(|&c| c == 0)
-                    .unwrap_or(pe.szExeFile.len());
-                let name = String::from_utf16_lossy(&pe.szExeFile[..name_len]);
-                let nl = name.to_ascii_lowercase();
-                if pe.th32ProcessID > 4 && !skip.contains(&nl.as_str()) {
-                    if let Ok(msnap) = CreateToolhelp32Snapshot(
-                        TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32,
-                        pe.th32ProcessID,
-                    ) {
-                        let mut me = MODULEENTRY32W {
-                            dwSize: std::mem::size_of::<MODULEENTRY32W>() as u32,
-                            ..Default::default()
-                        };
-                        let mut uses_nv = false;
-                        if Module32FirstW(msnap, &mut me).is_ok() {
-                            loop {
-                                let ml = me
-                                    .szModule
-                                    .iter()
-                                    .position(|&c| c == 0)
-                                    .unwrap_or(me.szModule.len());
-                                let mname =
-                                    String::from_utf16_lossy(&me.szModule[..ml]).to_ascii_lowercase();
-                                if mname.starts_with("nvoglv")
-                                    || mname.starts_with("nvwgf2um")
-                                    || mname.starts_with("nvcuda")
-                                    || mname.starts_with("nvldumdx")
-                                    || mname.starts_with("nvapi")
-                                {
-                                    uses_nv = true;
-                                    break;
-                                }
-                                if Module32NextW(msnap, &mut me).is_err() {
-                                    break;
-                                }
-                            }
-                        }
-                        let _ = CloseHandle(msnap);
-                        if uses_nv {
-                            out.push(GpuAppEntry {
-                                pid: pe.th32ProcessID,
-                                name,
-                            });
-                        }
-                    }
-                }
-                if Process32NextW(snap, &mut pe).is_err() {
-                    break;
-                }
-            }
-        }
-        let _ = CloseHandle(snap);
-    }
-    out
-}
-
-pub fn kill_gpu_apps() -> Vec<GpuAppEntry> {
-    let apps = list_gpu_apps();
-    let mut killed = Vec::new();
-    for a in apps {
-        unsafe {
-            if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, a.pid) {
-                if TerminateProcess(h, 1).is_ok() {
-                    killed.push(a);
-                }
-                let _ = CloseHandle(h);
-            }
-        }
-    }
-    killed
-}
-
-// ============================================================================
-// Background Service Inspector (Dell / Hasleo / Telemetry Services)
-// ============================================================================
-
-const WATCHED_SERVICES: &[(&str, &str)] = &[
-    ("DellTechHub", "Dell TechHub (Optimizer 核心)"),
-    ("DellClientManagementService", "Dell Client Management"),
-    ("HasleoBackupSuiteService", "Hasleo 备份服务"),
-    ("DiagTrack", "Windows 遥测服务"),
-    ("ipfsvc", "Intel IPF 温控框架服务"),
-    ("dptftcs", "Intel DTT 动态调优服务"),
-];
-
-pub fn list_watched_services() -> Vec<ServiceInfo> {
-    let mut out = Vec::new();
-    let scm = unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) };
-    let Ok(scm) = scm else {
-        return out;
-    };
-    for &(svc_name, disp) in WATCHED_SERVICES {
-        let w: Vec<u16> = svc_name.encode_utf16().chain(std::iter::once(0)).collect();
-        let mut installed = false;
-        let mut running = false;
-        unsafe {
-            if let Ok(h) = OpenServiceW(scm, PCWSTR(w.as_ptr()), SERVICE_QUERY_STATUS) {
-                installed = true;
-                let mut st = SERVICE_STATUS::default();
-                if QueryServiceStatus(h, &mut st).is_ok() {
-                    running = st.dwCurrentState == SERVICE_RUNNING;
-                }
-                let _ = CloseServiceHandle(h);
-            }
-        }
-        out.push(ServiceInfo {
-            name: svc_name.into(),
-            display: disp.into(),
-            installed,
-            running,
-        });
-    }
-    unsafe {
-        let _ = CloseServiceHandle(scm);
-    }
-    let _ = GUID::zeroed();
-    out
-}
-
-pub fn control_service(svc_name: &str, start: bool) -> Result<(), String> {
-    unsafe {
-        let scm = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT)
-            .map_err(|e| format!("OpenSCManagerW failed: {e}"))?;
-        let w: Vec<u16> = svc_name.encode_utf16().chain(std::iter::once(0)).collect();
-        let access = if start {
-            SERVICE_START | SERVICE_QUERY_STATUS
-        } else {
-            SERVICE_STOP | SERVICE_QUERY_STATUS
-        };
-        let h = OpenServiceW(scm, PCWSTR(w.as_ptr()), access)
-            .map_err(|e| format!("OpenServiceW({svc_name}) failed: {e}"))?;
-        let res = if start {
-            StartServiceW(h, None).map_err(|e| format!("StartServiceW({svc_name}): {e}"))
-        } else {
-            let mut st = SERVICE_STATUS::default();
-            ControlService(h, SERVICE_CONTROL_STOP, &mut st)
-                .map_err(|e| format!("StopService({svc_name}): {e}"))
-        };
-        let _ = CloseServiceHandle(h);
-        let _ = CloseServiceHandle(scm);
-        res
-    }
 }

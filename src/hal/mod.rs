@@ -1,7 +1,9 @@
 pub mod dell_wmi;
-pub mod device;
 pub mod display;
+pub mod gpu_dispatch;
 pub mod nvram;
+pub mod pnp;
 pub mod power;
 pub mod probe;
+pub mod services;
 pub mod wmi_client;

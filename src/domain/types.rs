@@ -197,12 +197,6 @@ pub struct SensorStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GpuAppEntry {
-    pub pid: u32,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServiceInfo {
     pub name: String,
     pub display: String,

@@ -53,7 +53,7 @@
 
 | Metric | Official Dell Optimizer / MyDell | **D-Helper** |
 | :--- | :---: | :---: |
-| **Package / Binary Size** | ~779 MB (multi-service suite) | **~1.04 MB** (single portable `.exe`) |
+| **Package / Binary Size** | ~779 MB (multi-service suite) | **~1.13 MB** (single portable `.exe`) |
 | **Idle / Open Memory** | ~300 MB – 1,790 MB | **~5 MB (tray) / ~20 MB (panel open)** |
 | **Extra Kernel Drivers** | Multiple background services | **Zero** (pure Dell ACPI/WMI + Win32 API) |
 | **Discrete GPU Wake-Up** | Often wakes dGPU on UI open | **Never** (`Direct2D SOFTWARE` rendering, steady **`D3 0W`**) |
@@ -73,15 +73,18 @@
 - Visually configure independent rules for **On Battery (DC)** and **Plugged In (AC)**:
   - Thermal Mode (`Quiet` / `Cool` / `Optimized` / `Ultra` / `Keep Unchanged`)
   - Screen Refresh Rate (`Low Hz` / `High Hz` / `Keep Unchanged`)
-  - Discrete GPU Policy (`Eco` / `Standard` / `Keep Unchanged`)
+  - Discrete GPU Policy (`D3 Sleep (0W)` / `Standard` / `Stop GPU Apps` / `Keep Unchanged`)
   - CPU Efficiency Preset (e.g., `P4 DC Sweetspot` vs stock `P0` / `Keep Unchanged`)
   - Keyboard Backlight Battery Timeout & Optional Target Brightness slider
 - Every rule explicitly supports **Keep Unchanged** and includes a **Run Current Rule Now** test button.
 
-### 3. Discrete GPU Control & True D3 (0W) Sleep (`RTX` / `AMD RX` / `iGPU`)
+### 3. GPU Dispatch Center & True D3 (0W) Sleep (`RTX` / `AMD RX` / `iGPU`)
 - Automatically detects NVIDIA (`VEN_10DE`) and discrete AMD Radeon (`VEN_1002`) GPUs and adapts labels dynamically (e.g. `RTX 3050`, `RTX 3060`, `RTX 4060`).
 - **iGPU-only laptops** automatically hide the GPU card and display `iGPU Only` in the header.
-- **True Optimus D3 Sleep (0W)** (`v0.1.3+`): On Dell Optimus laptops without an EC physical power-cut rail, disabling the dGPU device in Device Manager unloads `nvlddmkm.sys` and actually *increases* idle battery drain by +15–20W (`31W` vs `10W` verified on Dell 7620!). D-Helper's **D3 Sleep (0W)** and **Optimized** modes keep the driver active so NVIDIA Optimus powers the GPU cleanly down to true **`D3cold (0W)`**, while stopping user processes holding it awake.
+- **True Optimus D3 Sleep (0W)** (`v0.1.3+`): On Dell Optimus laptops without an EC physical power-cut rail, disabling the dGPU device in Device Manager unloads `nvlddmkm.sys` and actually *increases* idle battery drain by +15–20W (`31W` vs `10W` verified on Dell 7620!). D-Helper's **D3 Sleep (0W)** and **Optimized** modes keep the driver active so NVIDIA Optimus powers the GPU cleanly down to true **`D3cold (0W)`**.
+- **Interactive GPU Dispatch Center** (`v0.2.0+`): Click **GPU Apps** (or the header GPU status) to inspect 3 tabs without ever waking a sleeping dGPU:
+  - **dGPU Active** / **iGPU Active**: Groups multi-process apps (Chrome/Edge/VS Code) into clean single rows, filters Windows shell hosts, allows selective app termination, and 1-click 3-state switching (**Auto ↔ iGPU ↔ dGPU**).
+  - **Configured Rules**: Lists all Windows Display Graphics (`HKCU\Software\Microsoft\DirectX\UserGpuPreferences`) entries (both Win32 `.exe` and UWP apps), preserves native flags like `AutoHDR` / `SwapEffectUpgradeEnable`, automatically backs up your original registry before the first edit (`gpu_prefs_backup.json`), and supports **1-click byte-exact registry restore** anytime.
 - Forces `D2D1_RENDER_TARGET_TYPE_SOFTWARE` so opening the panel never wakes your dGPU out of `D3 (0W)` sleep.
 
 ### 4. Display Refresh Rate & Smooth WMI Brightness
@@ -102,7 +105,7 @@
 - Quick toggles for safe BIOS attributes: Power-on Lid Open, AC Power Recovery, Fn-Lock, Camera, Microphone, Bluetooth.
 - **Dual Safety Net**:
   - **Reset App Settings (`config reset`)**: Resets only `config.json` without touching hardware settings.
-  - **Restore Pre-Install State (`baseline.json`)**: Snapshots original hardware states on first launch and restores thermal, charge threshold, refresh rate, brightness, GPU, sensor, safe BIOS toggles, stock DC CPU (`P0`), and removes the autostart task in one click before uninstalling.
+  - **Restore Pre-Install State (`baseline.json`)**: Snapshots original hardware states and your original `UserGpuPreferences` registry on first launch, and restores thermal, charge threshold, refresh rate, brightness, GPU, sensor, safe BIOS toggles, GPU preferences registry, stock DC CPU (`P0`), and removes the autostart task in one click before uninstalling.
 - **Hidden Expert BIOS Management**: Read-only NVRAM telemetry (`TCC Offset`, `ReBAR`, `S0ix`, `CFG Lock`) on verified profiles, plus full 100+ BIOS attribute viewer where dangerous items (`RemoteWipeInternalDrives`, `SecureBoot`, `EmbSataRaid`, `Password*`, etc.) are locked behind an in-panel red warning overlay and explicit CLI `--allow-danger` / HTTP API guard.
 
 ### 8. Universal Dell Core + Declarative `models/*.json`
@@ -163,8 +166,12 @@ d-helper.exe charge full
 d-helper.exe refresh 60
 d-helper.exe brightness 50
 
-# Discrete GPU & anti-lap motion sensor
-d-helper.exe gpu status | eco | standard | apps | kill-apps
+# GPU dispatch, dGPU/iGPU process inspector & lossless registry preference control
+d-helper.exe gpu status | d3 | standard | apps --scope dgpu|igpu|all
+d-helper.exe gpu prefs
+d-helper.exe gpu pref "C:\Path\To\App.exe" auto|igpu|dgpu
+d-helper.exe gpu restore-prefs
+d-helper.exe gpu kill-apps | kill-pid <PID>
 d-helper.exe sensor status | disable | enable
 
 # Config reset & pre-uninstall baseline restore
@@ -176,8 +183,8 @@ d-helper.exe autostart status | install | remove
 ```
 
 **Local HTTP API (`127.0.0.1:17620`)**:
-- `GET`: `/api/probe`, `/api/status`, `/api/status?full=1`, `/api/nvram`, `/api/bios`, `/api/services`, `/api/config`, `/api/baseline`
-- `POST`: `/api/thermal`, `/api/charge`, `/api/refresh`, `/api/brightness`, `/api/kbd`, `/api/gpu`, `/api/sensor`, `/api/bios`, `/api/config/reset`, `/api/baseline/restore`
+- `GET`: `/api/probe`, `/api/status`, `/api/status?full=1`, `/api/nvram`, `/api/bios`, `/api/services`, `/api/config`, `/api/baseline`, `/api/gpu/apps?scope=dgpu|igpu|all`, `/api/gpu/prefs`
+- `POST`: `/api/thermal`, `/api/charge`, `/api/refresh`, `/api/brightness`, `/api/kbd`, `/api/gpu`, `/api/gpu/pref`, `/api/gpu/restore-prefs`, `/api/sensor`, `/api/bios`, `/api/config/reset`, `/api/baseline/restore`
 
 ---
 
@@ -193,12 +200,12 @@ d-helper/
 ├── models/                 # Declarative per-model JSON profiles (0-code PR extension)
 ├── docs/screenshots/       # README showcase images
 └── src/
-    ├── main.rs             # Thin entry point (37 lines)
-    ├── domain/             # Types, ModelProfile matcher, DeviceCapabilities, i18n, baseline
-    ├── hal/                # Hardware abstraction (probe, Dell WMI/BFn/DDV, persistent brightness, dGPU/sensor, NVRAM)
-    ├── service/            # HardwareController single source of truth, AC/DC automation, 3-thread async UiWorker
+    ├── main.rs             # Thin entry point (50 lines)
+    ├── domain/             # Pure models: gpu, model_profile, capabilities, config, baseline, i18n, types
+    ├── hal/                # OS/Hardware adapters: pnp, gpu_dispatch, services, dell_wmi, wmi_client, power, display, nvram, probe
+    ├── service/            # HardwareController facade, gpu_service, baseline_ops, automation, 3-thread UiWorker
     ├── interfaces/         # 19 CLI subcommands + local HTTP JSON API
-    └── ui/                 # Adaptive software Direct2D GUI, Dark/Light themes, Win11 DWM rounded corners, tray & OSD
+    └── ui/                 # Software Direct2D GUI: mod, actions, render, tray, osd, views/{main,tuning,auto,extra,modals,gpu_modal}
 ```
 
 ---

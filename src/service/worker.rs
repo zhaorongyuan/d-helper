@@ -1,4 +1,5 @@
 use crate::domain::baseline::HardwareBaseline;
+use crate::domain::gpu::{GpuAppGroup, GpuPrefRule, GpuPreference, GpuProcessScope};
 use crate::domain::i18n::thermal_full;
 use crate::domain::types::{
     BiosAttrWithRisk, FullStatusSnapshot, GpuStatus, SensorStatus, ServiceInfo, ThermalMode,
@@ -15,8 +16,12 @@ use std::time::Duration;
 pub enum WorkerCmd {
     RefreshStatus,
     SetThermal { mode: ThermalMode, on_ac: bool, show_osd: bool },
-    SetGpuD3Sleep,
+    PrepareGpuD3Sleep,
     SetGpuEco(bool),
+    LoadGpuDispatch { scope: GpuProcessScope },
+    KillGpuAppGroup { pids: Vec<u32>, name: String, reload_scope: GpuProcessScope },
+    SetAppGpuPreference { target: String, name: String, pref: GpuPreference, reload_scope: GpuProcessScope },
+    RestoreGpuPrefsRegistry { reload_scope: GpuProcessScope },
     KillGpuApps,
     SetRefresh(u32),
     SetChargeCustom(u32, u32),
@@ -42,6 +47,19 @@ pub enum WorkerCmd {
 pub enum WorkerEvent {
     StatusUpdated(FullStatusSnapshot),
     GpuUpdated(GpuStatus, String),
+    GpuDispatchLoaded {
+        gpu: GpuStatus,
+        apps: Vec<GpuAppGroup>,
+        rules: Vec<GpuPrefRule>,
+        backup_count: Option<usize>,
+    },
+    GpuD3Prepared {
+        gpu: GpuStatus,
+        apps: Vec<GpuAppGroup>,
+        rules: Vec<GpuPrefRule>,
+        backup_count: Option<usize>,
+        msg: String,
+    },
     SensorUpdated(SensorStatus, String),
     ServicesLoaded(Vec<ServiceInfo>),
     BiosAttrsLoaded(Result<Vec<BiosAttrWithRisk>, String>),
@@ -182,24 +200,6 @@ impl UiWorker {
                                 Err(e) => push(WorkerEvent::Toast(e)),
                             }
                         }
-                        WorkerCmd::SetGpuD3Sleep => match ctrl_c.enter_gpu_d3_sleep(true) {
-                            Ok((st, killed)) => {
-                                let msg = if killed > 0 {
-                                    if en {
-                                        format!("D3 Sleep (0W): stopped {killed} GPU app(s)")
-                                    } else {
-                                        format!("D3 休眠省电: 已释放 {killed} 个独显进程")
-                                    }
-                                } else if en {
-                                    "D3 Sleep (0W): driver active for true D3cold sleep".into()
-                                } else {
-                                    "D3 休眠省电: 保持驱动接管真 D3 (0W) 休眠".into()
-                                };
-                                push(WorkerEvent::GpuUpdated(st, msg));
-                                push(WorkerEvent::StatusUpdated(ctrl_c.status_cached()));
-                            }
-                            Err(e) => push(WorkerEvent::Toast(e)),
-                        },
                         WorkerCmd::SetGpuEco(eco) => match ctrl_c.set_gpu_eco(eco, true) {
                             Ok(st) => {
                                 let msg = if eco {
@@ -213,21 +213,146 @@ impl UiWorker {
                             }
                             Err(e) => push(WorkerEvent::Toast(e)),
                         },
+                        WorkerCmd::PrepareGpuD3Sleep => match ctrl_c.prepare_gpu_d3_sleep(true) {
+                            Ok((st, apps)) => {
+                                let rules = ctrl_c.list_gpu_pref_rules();
+                                let backup_count = ctrl_c.gpu_prefs_backup_count();
+                                let msg = if apps.is_empty() {
+                                    if en {
+                                        "D3 Sleep (0W): driver active for true D3cold sleep".into()
+                                    } else {
+                                        "D3 休眠省电: 当前无占用进程，驱动将维持 D3 (0W)".into()
+                                    }
+                                } else if en {
+                                    format!("Found {} active dGPU app(s) — stop or switch GPU preference", apps.len())
+                                } else {
+                                    format!("发现 {} 款应用占用独显，可选择结束或切换核显", apps.len())
+                                };
+                                push(WorkerEvent::GpuD3Prepared {
+                                    gpu: st,
+                                    apps,
+                                    rules,
+                                    backup_count,
+                                    msg,
+                                });
+                                push(WorkerEvent::StatusUpdated(ctrl_c.status_cached()));
+                            }
+                            Err(e) => push(WorkerEvent::Toast(e)),
+                        },
+                        WorkerCmd::LoadGpuDispatch { scope } => {
+                            let gpu = ctrl_c.get_gpu_status();
+                            let apps = ctrl_c.scan_gpu_apps(scope);
+                            let rules = ctrl_c.list_gpu_pref_rules();
+                            let backup_count = ctrl_c.gpu_prefs_backup_count();
+                            push(WorkerEvent::GpuDispatchLoaded {
+                                gpu,
+                                apps,
+                                rules,
+                                backup_count,
+                            });
+                        }
+                        WorkerCmd::KillGpuAppGroup { pids, name, reload_scope } => {
+                            let killed = ctrl_c.kill_gpu_app_group(&pids);
+                            if !killed.is_empty() {
+                                std::thread::sleep(Duration::from_millis(350));
+                            }
+                            let gpu = ctrl_c.get_gpu_status();
+                            let apps = ctrl_c.scan_gpu_apps(reload_scope);
+                            let rules = ctrl_c.list_gpu_pref_rules();
+                            let backup_count = ctrl_c.gpu_prefs_backup_count();
+                            push(WorkerEvent::GpuDispatchLoaded {
+                                gpu,
+                                apps,
+                                rules,
+                                backup_count,
+                            });
+                            let msg = if killed.is_empty() {
+                                if en {
+                                    format!("Could not stop {name} (access denied or already exited)")
+                                } else {
+                                    format!("未能结束 {name}（可能已退出或权限受限）")
+                                }
+                            } else if en {
+                                format!("Stopped {name} ({} proc)", killed.len())
+                            } else {
+                                format!("已结束 {name}（共 {} 个进程）", killed.len())
+                            };
+                            push(WorkerEvent::Toast(msg));
+                            push(WorkerEvent::StatusUpdated(ctrl_c.status_cached()));
+                        }
+                        WorkerCmd::SetAppGpuPreference { target, name, pref, reload_scope } => {
+                            match ctrl_c.set_app_gpu_preference(&target, pref) {
+                                Ok(()) => {
+                                    let gpu = ctrl_c.get_gpu_status();
+                                    let apps = ctrl_c.scan_gpu_apps(reload_scope);
+                                    let rules = ctrl_c.list_gpu_pref_rules();
+                                    let backup_count = ctrl_c.gpu_prefs_backup_count();
+                                    push(WorkerEvent::GpuDispatchLoaded {
+                                        gpu,
+                                        apps,
+                                        rules,
+                                        backup_count,
+                                    });
+                                    let lbl = pref.label(en);
+                                    push(WorkerEvent::Toast(if en {
+                                        format!("{name} -> {lbl} (restart app to apply; backup saved)")
+                                    } else {
+                                        format!("{name} 已设为「{lbl}」（重启该软件生效，已自动备份原注册表）")
+                                    }));
+                                }
+                                Err(e) => push(WorkerEvent::Toast(e)),
+                            }
+                        }
+                        WorkerCmd::RestoreGpuPrefsRegistry { reload_scope } => {
+                            match ctrl_c.restore_gpu_prefs_registry() {
+                                Ok((restored, removed)) => {
+                                    let gpu = ctrl_c.get_gpu_status();
+                                    let apps = ctrl_c.scan_gpu_apps(reload_scope);
+                                    let rules = ctrl_c.list_gpu_pref_rules();
+                                    let backup_count = ctrl_c.gpu_prefs_backup_count();
+                                    push(WorkerEvent::GpuDispatchLoaded {
+                                        gpu,
+                                        apps,
+                                        rules,
+                                        backup_count,
+                                    });
+                                    push(WorkerEvent::Toast(if en {
+                                        format!("Restored GPU registry (reverted {restored}, removed {removed})")
+                                    } else {
+                                        format!("已还原原始显卡注册表（恢复 {restored} 项，清理新增 {removed} 项）")
+                                    }));
+                                }
+                                Err(e) => push(WorkerEvent::Toast(e)),
+                            }
+                        }
                         WorkerCmd::KillGpuApps => {
                             let st_now = ctrl_c.get_gpu_status();
                             let killed = ctrl_c.kill_gpu_apps();
+                            if !killed.is_empty() {
+                                std::thread::sleep(Duration::from_millis(350));
+                            }
+                            let gpu = ctrl_c.get_gpu_status();
+                            let apps = ctrl_c.scan_gpu_apps(GpuProcessScope::Discrete);
+                            let rules = ctrl_c.list_gpu_pref_rules();
+                            let backup_count = ctrl_c.gpu_prefs_backup_count();
+                            push(WorkerEvent::GpuDispatchLoaded {
+                                gpu,
+                                apps,
+                                rules,
+                                backup_count,
+                            });
                             let msg = if killed.is_empty() {
                                 if st_now.is_awake {
-                                    if en { "No user GPU apps found to stop".into() } else { "未发现可安全结束的用户级独显进程".into() }
+                                    if en { "No user dGPU apps found to stop".into() } else { "未发现可安全结束的用户级独显进程".into() }
                                 } else if en {
                                     "Discrete GPU is already sleeping in D3 (0W)".into()
                                 } else {
                                     "独立显卡当前已处于 D3 休眠 (0W)".into()
                                 }
                             } else if en {
-                                format!("Stopped {} GPU app(s)", killed.len())
+                                format!("Stopped {} dGPU app(s)", killed.len())
                             } else {
-                                format!("已结束 {} 个占用独显进程", killed.len())
+                                format!("已结束 {} 款占用独显的应用", killed.len())
                             };
                             push(WorkerEvent::Toast(msg));
                             push(WorkerEvent::StatusUpdated(ctrl_c.status_cached()));

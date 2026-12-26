@@ -1,3 +1,4 @@
+use crate::domain::gpu::{GpuPreference, GpuProcessScope};
 use crate::domain::types::ThermalMode;
 use crate::hal::wmi_client::ComGuard;
 use crate::interfaces::http_api;
@@ -57,8 +58,15 @@ pub enum Commands {
     Kbd { level: String },
     /// 控制键盘背光超时: ac|batt <5s|10s|15s|30s|1m|5m|15m|Never>
     KbdTimeout { source: String, timeout: String },
-    /// 显卡控制: status | d3 | standard | apps | kill-apps | eco (仅排错，Optimus 禁用设备会增耗)
-    Gpu { action: String },
+    /// 显卡控制与调度: status | d3 | standard | apps [--scope dgpu|igpu|all] | prefs | pref <target> <auto|igpu|dgpu> | restore-prefs | kill-apps | kill-pid <pid> | lock-igpu <exe> | unlock-igpu <exe> | eco
+    Gpu {
+        action: String,
+        arg: Option<String>,
+        value: Option<String>,
+        /// For `gpu apps`: dgpu | igpu | all
+        #[arg(long, default_value = "dgpu")]
+        scope: String,
+    },
     /// 重力传感器 (防晃动降频): status | disable | enable
     Sensor { action: String },
     /// 拔电 CPU 策略与 Windows 电源滑块: p4 | p0 | overlay <efficiency|balanced|performance>
@@ -240,7 +248,7 @@ pub fn run_cli(cmd: Commands, as_json: bool, ctrl: &HardwareController) -> Resul
                 println!("OK: {attr} = {timeout}");
             }
         }
-        Commands::Gpu { action } => match action.to_ascii_lowercase().as_str() {
+        Commands::Gpu { action, arg, value, scope } => match action.to_ascii_lowercase().as_str() {
             "status" => {
                 println!("{}", serde_json::to_string_pretty(&ctrl.get_gpu_status()).unwrap());
             }
@@ -260,13 +268,88 @@ pub fn run_cli(cmd: Commands, as_json: bool, ctrl: &HardwareController) -> Resul
                 println!("{}", serde_json::to_string_pretty(&st).unwrap());
             }
             "apps" => {
-                println!("{}", serde_json::to_string_pretty(&ctrl.list_gpu_apps()).unwrap());
+                let sc = GpuProcessScope::from_str_arg(&scope)
+                    .ok_or_else(|| format!("无效 scope: {scope}（可选 dgpu | igpu | all）"))?;
+                println!("{}", serde_json::to_string_pretty(&ctrl.scan_gpu_apps(sc)).unwrap());
+            }
+            "prefs" => {
+                let rules = ctrl.list_gpu_pref_rules();
+                let backup_count = ctrl.gpu_prefs_backup_count();
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "backup_count": backup_count,
+                            "rules": rules,
+                        }))
+                        .unwrap()
+                    );
+                } else {
+                    println!(
+                        "=== Windows 显示卡偏好规则 (共 {} 项 · 原始注册表备份={:?}) ===",
+                        rules.len(),
+                        backup_count
+                    );
+                    for r in rules {
+                        println!("  [{:<4}] {}  ({})", r.preference.key(), r.display_name, r.target);
+                    }
+                }
+            }
+            "pref" => {
+                let target = arg
+                    .as_deref()
+                    .ok_or("用法: d-helper gpu pref <exe_path_or_aumid> <auto|igpu|dgpu>")?;
+                let mode_s = value
+                    .as_deref()
+                    .ok_or("用法: d-helper gpu pref <exe_path_or_aumid> <auto|igpu|dgpu>")?;
+                let pref = GpuPreference::from_str_arg(mode_s)
+                    .ok_or_else(|| format!("无效偏好: {mode_s}（可选 auto | igpu | dgpu）"))?;
+                ctrl.set_app_gpu_preference(target, pref)?;
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "ok": true,
+                        "target": target,
+                        "preference": pref.key(),
+                        "backup_saved": ctrl.gpu_prefs_backup_count().is_some(),
+                    })
+                );
+            }
+            "restore-prefs" => {
+                let (restored, removed) = ctrl.restore_gpu_prefs_registry()?;
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "ok": true,
+                        "restored_entries": restored,
+                        "removed_entries": removed,
+                    })
+                );
             }
             "kill-apps" => {
                 println!("{}", serde_json::to_string_pretty(&ctrl.kill_gpu_apps()).unwrap());
             }
+            "kill-pid" => {
+                let pid: u32 = arg
+                    .as_deref()
+                    .ok_or("需要提供 PID: d-helper gpu kill-pid <pid>")?
+                    .parse()
+                    .map_err(|_| "无效 PID".to_string())?;
+                ctrl.kill_gpu_app_by_pid(pid)?;
+                println!("{}", serde_json::json!({ "ok": true, "killed_pid": pid }));
+            }
+            "lock-igpu" => {
+                let exe = arg.as_deref().ok_or("需要提供可执行文件路径: d-helper gpu lock-igpu <exe_path>")?;
+                ctrl.set_app_gpu_preference(exe, GpuPreference::PowerSaving)?;
+                println!("{}", serde_json::json!({ "ok": true, "exe_path": exe, "preference": "igpu" }));
+            }
+            "unlock-igpu" => {
+                let exe = arg.as_deref().ok_or("需要提供可执行文件路径: d-helper gpu unlock-igpu <exe_path>")?;
+                ctrl.set_app_gpu_preference(exe, GpuPreference::Auto)?;
+                println!("{}", serde_json::json!({ "ok": true, "exe_path": exe, "preference": "auto" }));
+            }
             _ => {
-                return Err("gpu action 必须是 status | d3 | standard | apps | kill-apps | eco".into());
+                return Err("gpu action 必须是 status | d3 | standard | apps | prefs | pref | restore-prefs | kill-apps | kill-pid | lock-igpu | unlock-igpu | eco".into());
             }
         },
         Commands::Sensor { action } => match action.to_ascii_lowercase().as_str() {

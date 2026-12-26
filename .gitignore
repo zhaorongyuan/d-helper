@@ -7,5 +7,6 @@
 !docs/screenshots/*.png
 config.json
 baseline.json
+gpu_prefs_backup.json
 .DS_Store
 Thumbs.db
